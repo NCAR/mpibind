@@ -33,12 +33,12 @@ fi
 nsock=`lscpu | grep Socket | awk '{print $2}'`
 cpsock=`lscpu | grep "per sock" | awk '{print $4}'`
 hardware_npcores=$((nsock*cpsock))                          # total number of physical cores in the node (ignoring hyperthreads)
-hardware_ngpus=`ls /proc/driver/nvidia/gpus/ | wc -l`       # total number of GPUs in the node
+hardware_ngpus=$(ls /proc/driver/nvidia/gpus/ | wc -l)       # total number of GPUs in the node
 # the numactl and nvidia-smi view of the node
-nctl_corelist=(`numactl -s | grep physcpubind | egrep -o "[0-9]+"`)                                  # array of logical cores from numactl
-nctl_pcorelist=(`echo "${nctl_corelist[@]}" | awk 'BEGIN{ RS=" " } $0 < max' max=$hardware_npcores`) # array of physical cores from numactl
-nctl_npcores=${#nctl_pcorelist[@]}                                                                   # number of physical cores from numactl
-nvsmi_ngpus=`nvidia-smi -L | wc -l`                                                                  # number of GPUs assigned from nvidia-smi
+nctl_corelist=($(numactl -s | grep physcpubind | egrep -o "[0-9]+"))                                  # array of logical cores from numactl
+nctl_pcorelist=($(echo "${nctl_corelist[@]}" | awk 'BEGIN{ RS=" " } $0 < max' max=$hardware_npcores)) # array of physical cores from numactl
+nctl_npcores=${#nctl_pcorelist[@]}                                                                    # number of physical cores from numactl
+nvsmi_ngpus=$(nvidia-smi -L | wc -l)                                                                  # number of GPUs assigned from nvidia-smi
 
 # check if the number of physical cores from numactl is consistent with the hardware
 # and if the number of gpus from nvidia-smi is consistent with the hardware
@@ -79,46 +79,26 @@ else
   # set the local GPU for this rank
   local_gpu=${local_gpus[lrank]}
 
-  # find all the ranks that will be bound to this GPU
-  gpu_ranks=()
+  # Find the NUMA node associated with the selected GPU
+  # and calculate how many ranks share the same NUMA node.
+  # Assign a unique core from the NUMA node to this rank.
+  local_nnode=`nvidia-smi topo -i $local_gpu -C | awk '{print $NF}'`
+  nnode_ranks=()
   for r in `seq 0 $(( lsize - 1 ))`; do
-    if [ ${local_gpus[r]} -eq $local_gpu ]; then
-      gpu_ranks+=($r)
+    r_nnode=`nvidia-smi topo -i ${local_gpus[r]} -C | awk '{print $NF}'`
+    if [ $r_nnode -eq $local_nnode ]; then
+      nnode_ranks+=($r)
     fi
   done
-
-  # Find the cores with affinity for this GPU. On some systems cores have affinity 
-  # for multiple GPUs. The pos_offset variable records which position the GPU 
-  # matched in the nvidia-smi topo output, and is used later to calculate an offset
-  # into the local_cores array to ensure unique core <--> GPU bindings
-  local_cores=()
-  for c in `seq 0 $(( nctl_npcores - 1 ))`; do 
-    gpus=(`nvidia-smi topo -c $c | egrep "^[0-9]+" | sed "s/,//g"`)
-    for i in `seq 0 $(( ${#gpus[@]} - 1 ))`; do
-      if [ "${gpus[$i]}" == "$local_gpu" ]; then
-        local_cores+=("$c")
-        pos_offset=$i
-      fi
-    done
-  done
-
-  # Calculate an offset into the local_cores array so each rank is bound
-  # to a different core among the cores with affinity for this GPU
-  for r in `seq 0 ${#gpu_ranks[@]}`; do
-    if [ ${gpu_ranks[r]} -eq $lrank ]; then
-      core_index=$(( (r + base*pos_offset) % ${#local_cores[@]} ))
-      break
-    fi
-  done
-
-  # select the CPU core to bind this rank to
-  # this core has affinity to the local_gpu
-  local_core=${local_cores[core_index]}
+  nnode_nranks=${#nnode_ranks[@]}
+  nn_core_str=$(numactl -H | grep "node $local_nnode cpus")
+  nn_cores=($(echo "${nn_core_str#*:}" | awk 'BEGIN{ RS=" " } $0 < max' max=$nctl_npcores | egrep -o "[0-9]+"))
+  local_core=${nn_cores[lrank%nnode_nranks]}
 fi
 
 # Restrict this rank to the selected GPU and bind to the selected core
 export CUDA_VISIBLE_DEVICES=$local_gpu
-export MPIBIND_GPU_UUID=`nvidia-smi -L | grep "GPU $CUDA_VISIBLE_DEVICES:" | egrep -o "GPU-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+"`
+export MPIBIND_GPU_UUID=$(nvidia-smi -L | grep "GPU $CUDA_VISIBLE_DEVICES:" | egrep -o "GPU-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+")
 if [ $enable_logs -eq 1 ]; then
   echo "rank: $grank, cores: ${cores[lrank]}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > $tmp_logdir/rankinfo.$grank
 fi
