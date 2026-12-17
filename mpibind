@@ -245,6 +245,14 @@ parse_mpi_opts () {
       esac
    done
 }
+
+# true when running on a Casper node (RoCE network)
+on_casper () {
+   local h
+   h=$(hostname)
+   [[ "$h" == *casper* || "$h" == *crhtc* ]]
+}
+
 #----------- End of function declarations / Start of main script --------------#
 
 # base directory of this sctipt
@@ -291,6 +299,14 @@ select_line=$PBS_SELECT
 
 chunks=$(echo $select_line | awk '{split($0,a,"+")} END {for (elem in a) {print a[elem] } }')
 
+# Casper RoCE: Open MPI jobs can hang in the UCX UD transport. Use the UCX PML
+# without its async progress thread, and disable UCC collectives.
+# gpu_bind also sets UCX_TLS for these jobs.
+mpi_site_opts=""
+if [ "$LMOD_FAMILY_MPI" == "openmpi" ] && on_casper; then
+   mpi_site_opts="--mca pml ucx --mca pml_ucx_async_progress 0 --mca coll ^ucc "
+fi
+
 if [ -n "$launch_helper" ]; then
    if ! which $launch_helper >& /dev/null; then
        module load linaro-forge 2> /dev/null
@@ -299,7 +315,7 @@ if [ -n "$launch_helper" ]; then
    fi
    mpicmd="$launch_helper $helper_opt_str mpiexec $mpi_opt_str"
 else
-   mpicmd="mpiexec $mpi_opt_str"
+   mpicmd="mpiexec $mpi_site_opts$mpi_opt_str"
 fi
 
 if [ $enable_logs -eq 1 ]; then

@@ -19,6 +19,11 @@ elif [ $LMOD_FAMILY_MPI == "openmpi" ]; then
   grank=$OMPI_COMM_WORLD_RANK
   lrank=$OMPI_COMM_WORLD_LOCAL_RANK
   lsize=$OMPI_COMM_WORLD_LOCAL_SIZE
+  # Casper RoCE: keep UCX off the UD transport, which can hang. A user setting wins.
+  host=$(hostname)
+  if [[ -z "${UCX_TLS:-}" && ( "$host" == *casper* || "$host" == *crhtc* ) ]]; then
+    export UCX_TLS=dc_x,self,sm,cuda
+  fi
 else
   >&2 echo "Error: mpibind requires cray-mpich or openmpi for binding GPU applications"
   exit 2
