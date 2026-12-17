@@ -1,0 +1,6 @@
+Architecture:        x86_64
+CPU(s):              72
+Thread(s) per core:  2
+Core(s) per socket:  18
+Socket(s):           2
+NUMA node(s):        2

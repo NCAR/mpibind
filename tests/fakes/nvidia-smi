@@ -1,0 +1,20 @@
+#!/bin/bash
+# Fake nvidia-smi, driven by fixture files in $FAKE_HW.
+#   -L                 nvidia-smi_L.out, filtered to $FAKE_GPUS (space separated indices) if set
+#   topo -i G -C       topo_i_G.out ($FAKE_NO_TOPO=1 prints the header only)
+# Every call is appended to $FAKE_SMI_LOG if set.
+[ -n "$FAKE_SMI_LOG" ] && echo "nvidia-smi $*" >> "$FAKE_SMI_LOG"
+if [ "$1" = "-L" ]; then
+  if [ -n "$FAKE_GPUS" ]; then
+    for g in $FAKE_GPUS; do grep "^GPU $g:" "$FAKE_HW/nvidia-smi_L.out"; done
+  else
+    cat "$FAKE_HW/nvidia-smi_L.out"
+  fi
+  exit 0
+fi
+if [ "$1" = "topo" ] && [ "$2" = "-i" ] && [ "$4" = "-C" ]; then
+  if [ -n "$FAKE_NO_TOPO" ]; then echo "NUMA IDs of closest CPU:"; else cat "$FAKE_HW/topo_i_$3.out"; fi
+  exit 0
+fi
+echo "fake nvidia-smi: unsupported args: $*" >&2
+exit 99

@@ -1,0 +1,3 @@
+#!/bin/bash
+# Fake lscpu: prints $FAKE_HW/lscpu.out
+cat "$FAKE_HW/lscpu.out"

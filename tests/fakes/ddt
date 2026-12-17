@@ -1,0 +1,5 @@
+#!/bin/bash
+# Fake DDT/MAP: note how it was called, skip its own options, run the wrapped command.
+[ -n "$FAKE_HELPER_LOG" ] && echo "$(basename "$0") $*" >> "$FAKE_HELPER_LOG"
+while [[ "$1" == -* ]]; do shift; done
+exec "$@"

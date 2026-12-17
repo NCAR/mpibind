@@ -1,0 +1,70 @@
+# C. mpibind command construction: the exact mpiexec argv (record mode)
+
+test_c1_cray_mpich_with_ompthreads () {
+  mpibind_run "2:ncpus=128:mpiprocs=4:ompthreads=8" cray-mpich 8 ./app
+  assert_eq "-n 8 -ppn 4 --cpu-bind none -env OMP_NUM_THREADS=8 D/cpu_bind ./app" "$ARGS"
+}
+test_c1_cray_mpich_without_ompthreads () {
+  mpibind_run "1:ncpus=128:mpiprocs=128" cray-mpich 128 ./app
+  assert_eq "-n 128 -ppn 128 --cpu-bind none -env OMP_NUM_THREADS=1 D/cpu_bind ./app" "$ARGS"
+}
+test_c1_openmpi () {
+  mpibind_run "2:ncpus=128:mpiprocs=4:ompthreads=8" openmpi 8 ./app
+  assert_eq "-np 8 --map-by ppr:4:node --bind-to none --oversubscribe -x OMP_NUM_THREADS=8 -x TMPDIR D/cpu_bind ./app" "$ARGS"
+}
+test_c1_intel_mpi () {
+  mpibind_run "2:ncpus=128:mpiprocs=4:ompthreads=8" intel-mpi 8 ./app
+  assert_eq "-n 8 -ppn 4 -genvall -genv I_MPI_PIN=no -genv OMP_NUM_THREADS=8 D/cpu_bind ./app" "$ARGS"
+}
+
+test_c2_ngpus_selects_bind_script () {
+  mpibind_run "1:ncpus=64:mpiprocs=4:ngpus=0" cray-mpich 4 ./app
+  assert_contains "$ARGS" "D/cpu_bind ./app" "ngpus=0"
+  mpibind_run "1:ncpus=64:mpiprocs=4:ngpus=4" cray-mpich 4 ./app
+  assert_contains "$ARGS" "D/gpu_bind ./app" "ngpus=4"
+}
+
+test_c3_mpmd_keeps_pbs_order () {
+  local i sel="" want=""
+  for i in $(seq 1 12); do sel+="${sel:++}1:ncpus=16:mpiprocs=$i"; want+="$i "; done
+  mpibind_run "$sel" cray-mpich 78 ./app
+  local got; got=$(sed "s/\[-n\]\[\([0-9]*\)\]/\1 /g; s/\[[^]]*\]//g" <<<"$ARGV")
+  assert_eq "$want" "$got"
+  assert_eq 11 "$(grep -o '\[:\]' <<<"$ARGV" | wc -l)" "segment separators"
+}
+
+test_c4_label_and_line_buffer () {
+  mpibind_run "1:ncpus=4:mpiprocs=2" cray-mpich 2 --label --line-buffer -- ./app
+  assert_eq "--label --line-buffer -n 2 -ppn 2 --cpu-bind none -env OMP_NUM_THREADS=1 D/cpu_bind ./app" "$ARGS"
+  mpibind_run "1:ncpus=4:mpiprocs=2" openmpi 2 --label --line-buffer -- ./app
+  assert_contains "$ARGS" "--output=tag --stream-buffering=1 -np 2 "
+  mpibind_run "1:ncpus=4:mpiprocs=2" intel-mpi 2 --label --line-buffer -- ./app
+  assert_contains "$ARGS" "--prepend-rank -n 2 "
+}
+
+test_c5_pass_flags_split_on_commas () {
+  mpibind_run "1:ncpus=4:mpiprocs=2" cray-mpich 2 --pass-flags=--verbose,--envall -- ./app
+  assert_eq "--verbose --envall -n 2 -ppn 2 --cpu-bind none -env OMP_NUM_THREADS=1 D/cpu_bind ./app" "$ARGS"
+}
+
+test_c6_ddt_and_map_prefix () {
+  export FAKE_HELPER_LOG=$TW/helper
+  mpibind_run "1:ncpus=64:mpiprocs=4:ngpus=4" cray-mpich 4 --ddt-connect -- ./app
+  assert_status 0 "$STATUS"
+  assert_contains "$(cat "$TW/helper")" "ddt --connect mpiexec -n 4"
+  assert_eq "CUDA_DEBUGGER_SOFTWARE_PREEMPTION=1" "$(cat "$TW/env")" "GPU job under ddt"
+  mpibind_run "1:ncpus=64:mpiprocs=4" cray-mpich 4 --map-profile -- ./app
+  assert_contains "$(tail -1 "$TW/helper")" "map --profile mpiexec -n 4"
+  assert_eq "CUDA_DEBUGGER_SOFTWARE_PREEMPTION=unset" "$(cat "$TW/env")" "CPU job under map"
+}
+
+test_c7_casper_openmpi_mca_flags () {
+  FAKE_HOST=casper25 mpibind_run "1:ncpus=4:mpiprocs=2" openmpi 2 ./app
+  assert_contains "$ARGS" "--mca pml ucx --mca pml_ucx_async_progress 0 --mca coll ^ucc -np 2 "
+  FAKE_HOST=crhtc56 mpibind_run "1:ncpus=4:mpiprocs=2" openmpi 2 ./app
+  assert_contains "$ARGS" "--mca pml ucx"
+  FAKE_HOST=casper25 mpibind_run "1:ncpus=4:mpiprocs=2" cray-mpich 2 ./app
+  assert_not_contains "$ARGS" "--mca" "cray-mpich on Casper"
+  mpibind_run "1:ncpus=4:mpiprocs=2" openmpi 2 ./app
+  assert_not_contains "$ARGS" "--mca" "Open MPI on Derecho"
+}

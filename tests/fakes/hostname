@@ -1,0 +1,3 @@
+#!/bin/bash
+# Fake hostname: $FAKE_HOST, default a Derecho-like name
+echo "${FAKE_HOST:-dec0001}"

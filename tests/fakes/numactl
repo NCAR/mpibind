@@ -1,0 +1,22 @@
+#!/bin/bash
+# Fake numactl.
+#   -s       physcpubind from $FAKE_PHYSCPUBIND (space separated) or $FAKE_HW/physcpubind
+#   -H       $FAKE_HW/numactl_H.out
+#   -C X cmd records X in $FAKE_BIND_LOG (if set), exports FAKE_BOUND_CPUS=X, then runs cmd
+case "$1" in
+  -s) echo "policy: default"
+      echo "physcpubind: ${FAKE_PHYSCPUBIND:-$(cat "$FAKE_HW/physcpubind")}"
+      ;;
+  -H) cat "$FAKE_HW/numactl_H.out" ;;
+  -C) cpus=$2; shift 2
+      [ -n "$FAKE_BIND_LOG" ] && echo "rank=${PMI_RANK:-$OMPI_COMM_WORLD_RANK} cpus=$cpus" >> "$FAKE_BIND_LOG"
+      if [ -z "$cpus" ]; then echo "sched_setaffinity: Invalid argument" >&2; exit 1; fi
+      if [[ ! "$cpus" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
+        echo "numactl: invalid CPU specification '$cpus'" >&2; exit 1
+      fi
+      [ $# -eq 0 ] && { echo "usage: numactl [...]" >&2; exit 1; }
+      export FAKE_BOUND_CPUS=$cpus
+      exec "$@"
+      ;;
+  *)  echo "fake numactl: unsupported args: $*" >&2; exit 99 ;;
+esac
