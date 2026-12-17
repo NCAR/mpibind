@@ -100,7 +100,7 @@ fi
 export CUDA_VISIBLE_DEVICES=$local_gpu
 export MPIBIND_GPU_UUID=$(nvidia-smi -L | grep "GPU $CUDA_VISIBLE_DEVICES:" | egrep -o "GPU-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+")
 if [ $enable_logs -eq 1 ]; then
-  echo "rank: $grank, cores: ${cores[lrank]}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > $tmp_logdir/rankinfo.$grank
+  echo "rank: $grank, cores: ${local_core}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > $tmp_logdir/rankinfo.$grank
 fi
 
 exec numactl -C "$local_core" $*
