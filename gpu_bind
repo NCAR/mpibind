@@ -19,6 +19,11 @@ elif [ $LMOD_FAMILY_MPI == "openmpi" ]; then
   grank=$OMPI_COMM_WORLD_RANK
   lrank=$OMPI_COMM_WORLD_LOCAL_RANK
   lsize=$OMPI_COMM_WORLD_LOCAL_SIZE
+  # Casper RoCE: keep UCX off the UD transport, which can hang. A user setting wins.
+  host=$(hostname)
+  if [[ -z "${UCX_TLS:-}" && ( "$host" == *casper* || "$host" == *crhtc* ) ]]; then
+    export UCX_TLS=dc_x,self,sm,cuda
+  fi
 else
   >&2 echo "Error: mpibind requires cray-mpich or openmpi for binding GPU applications"
   exit 2
@@ -30,8 +35,8 @@ if [[ -z "$MPICH_OFI_NIC_POLICY" ]]; then
 fi
 
 # hardware view of the node
-nsock=`lscpu | grep Socket | awk '{print $2}'`
-cpsock=`lscpu | grep "per sock" | awk '{print $4}'`
+nsock=$(lscpu | grep Socket | awk '{print $2}')
+cpsock=$(lscpu | grep "per sock" | awk '{print $4}')
 hardware_npcores=$((nsock*cpsock))                          # total number of physical cores in the node (ignoring hyperthreads)
 hardware_ngpus=$(ls /proc/driver/nvidia/gpus/ | wc -l)       # total number of GPUs in the node
 # the numactl and nvidia-smi view of the node
@@ -51,7 +56,7 @@ if [ $nctl_npcores -lt $hardware_npcores ] || [ $nvsmi_ngpus -lt $hardware_ngpus
     echo "                             and $nvsmi_ngpus of the $hardware_ngpus available GPUs. Affinity may not be optimal."
   fi
   cores=(${nctl_pcorelist[@]})
-  local_gpus=(`nvidia-smi -L | egrep -o "GPU\s+[0-9]+" | awk '{print $2}'`)
+  local_gpus=($(nvidia-smi -L | egrep -o "GPU\s+[0-9]+" | awk '{print $2}'))
   local_gpu=${local_gpus[lrank%${#local_gpus[@]}]}
   local_core=${cores[lrank%${#cores[@]}]}
 else
@@ -82,10 +87,10 @@ else
   # Find the NUMA node associated with the selected GPU
   # and calculate how many ranks share the same NUMA node.
   # Assign a unique core from the NUMA node to this rank.
-  local_nnode=`nvidia-smi topo -i $local_gpu -C | awk '{print $NF}'`
+  local_nnode=$(nvidia-smi topo -i $local_gpu -C | awk '{print $NF}')
   nnode_ranks=()
-  for r in `seq 0 $(( lsize - 1 ))`; do
-    r_nnode=`nvidia-smi topo -i ${local_gpus[r]} -C | awk '{print $NF}'`
+  for r in $(seq 0 $(( lsize - 1 ))); do
+    r_nnode=$(nvidia-smi topo -i ${local_gpus[r]} -C | awk '{print $NF}')
     if [ $r_nnode -eq $local_nnode ]; then
       nnode_ranks+=($r)
     fi
