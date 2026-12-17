@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Generate the synthetic topology fixtures used until Step 2 captures real ones.
+
+Each fixture directory holds the files the fakes in tests/fakes read:
+  lscpu.out, physcpubind, numactl_H.out          (CPU side)
+  nvidia-smi_L.out, topo_i_<g>.out, proc_nvidia_gpus/<busid>   (GPU side)
+Run from anywhere: python3 tests/fixtures/make-synthetic.py
+"""
+import os, shutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# name: sockets, cores/socket, threads/core, numa nodes, gpu -> numa node
+FIXTURES = {
+    "derecho-cpu":   (2, 64, 2, 8, []),
+    "derecho-gpu":   (1, 64, 2, 4, [3, 2, 1, 0]),
+    "casper-v100-4": (2, 18, 2, 2, [0, 0, 1, 1]),
+    "casper-v100-8": (2, 18, 2, 2, [0, 0, 0, 0, 1, 1, 1, 1]),
+    # GPUs that share a NUMA node do not have adjacent indices (review finding G9)
+    "interleaved":   (2, 8, 1, 2, [0, 1, 0, 1]),
+}
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+for name, (ns, cps, tpc, nnuma, gpu_numa) in FIXTURES.items():
+    d = os.path.join(HERE, name)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    ncores = ns * cps
+    write(os.path.join(d, "lscpu.out"),
+          "Architecture:        x86_64\n"
+          f"CPU(s):              {ncores * tpc}\n"
+          f"Thread(s) per core:  {tpc}\n"
+          f"Core(s) per socket:  {cps}\n"
+          f"Socket(s):           {ns}\n"
+          f"NUMA node(s):        {nnuma}\n")
+    write(os.path.join(d, "physcpubind"), " ".join(map(str, range(ncores * tpc))) + "\n")
+    per = ncores // nnuma
+    lines = [f"available: {nnuma} nodes (0-{nnuma - 1})"]
+    for n in range(nnuma):
+        cpus = [c + t * ncores for t in range(tpc) for c in range(n * per, (n + 1) * per)]
+        lines.append(f"node {n} cpus: " + " ".join(map(str, cpus)))
+        lines.append(f"node {n} size: 64000 MB")
+    write(os.path.join(d, "numactl_H.out"), "\n".join(lines) + "\n")
+    if gpu_numa:
+        os.makedirs(os.path.join(d, "proc_nvidia_gpus"))
+        smi = []
+        for g, n in enumerate(gpu_numa):
+            smi.append(f"GPU {g}: NVIDIA Fake-GPU (UUID: GPU-{g:08x}-aaaa-bbbb-cccc-dddddddddddd)")
+            write(os.path.join(d, f"topo_i_{g}.out"), f"NUMA IDs of closest CPU: {n}\n")
+            write(os.path.join(d, "proc_nvidia_gpus", f"0000:{g + 1:02x}:00.0"), "")
+        write(os.path.join(d, "nvidia-smi_L.out"), "\n".join(smi) + "\n")
+print("wrote", ", ".join(FIXTURES))

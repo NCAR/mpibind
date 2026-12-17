@@ -1,0 +1,53 @@
+#!/bin/bash
+# Fake mpiexec.
+#   Always: writes its argv, one [arg] per line, to $FAKE_ARGV_LOG (if set), and
+#           CUDA_DEBUGGER_SOFTWARE_PREEMPTION to $FAKE_ENV_LOG (if set).
+#   FAKE_MPI_MODE=record (default): exit $FAKE_MPI_STATUS (default 0).
+#   FAKE_MPI_MODE=spawn: run each MPMD segment's command once per rank, with the
+#     rank variables of every MPI family set, then exit with the highest rank status
+#     (or $FAKE_MPI_STATUS if set). Only one node per segment is simulated:
+#     local rank = rank within segment % ranks-per-node.
+if [ -n "$FAKE_ARGV_LOG" ]; then for a in "$@"; do printf '[%s]\n' "$a"; done > "$FAKE_ARGV_LOG"; fi
+[ -n "$FAKE_ENV_LOG" ] && echo "CUDA_DEBUGGER_SOFTWARE_PREEMPTION=${CUDA_DEBUGGER_SOFTWARE_PREEMPTION-unset}" > "$FAKE_ENV_LOG"
+if [ "${FAKE_MPI_MODE:-record}" = record ]; then
+  [ -n "$FAKE_RANKINFO" ] && [ -n "$tmp_logdir" ] && echo "rank: 0, cores: 0" > "$tmp_logdir/rankinfo.0"
+  exit "${FAKE_MPI_STATUS:-0}"
+fi
+
+grank=0; worst=0
+run_segment () {   # uses n, ppn, envs[], cmd[]
+  local r
+  [ -z "$ppn" ] && ppn=$n
+  for ((r=0; r<n; r++)); do
+    env "${envs[@]}" \
+      PMI_RANK=$grank PMI_LOCAL_RANK=$((r%ppn)) PMI_LOCAL_SIZE=$ppn \
+      OMPI_COMM_WORLD_RANK=$grank OMPI_COMM_WORLD_LOCAL_RANK=$((r%ppn)) OMPI_COMM_WORLD_LOCAL_SIZE=$ppn \
+      MPI_LOCALRANKID=$((r%ppn)) MPI_LOCALNRANKS=$ppn \
+      "${cmd[@]}"
+    st=$?; [ $st -gt $worst ] && worst=$st
+    grank=$((grank+1))
+  done
+}
+n=""; ppn=""; envs=(); cmd=()
+while [ $# -gt 0 ]; do
+  if [ ${#cmd[@]} -eq 0 ]; then
+    case "$1" in
+      -n|-np) n=$2; shift 2 ;;
+      -ppn) ppn=$2; shift 2 ;;
+      --map-by) ppn=${2#ppr:}; ppn=${ppn%%:*}; shift 2 ;;
+      -env) envs+=("$2"); shift 2 ;;
+      -genv) envs+=("$2=$3"); shift 3 ;;
+      -x) [[ "$2" == *=* ]] && envs+=("$2"); shift 2 ;;
+      --mca) shift 3 ;;
+      --cpu-bind|--bind-to) shift 2 ;;
+      -*) shift ;;
+      *) cmd+=("$1"); shift ;;
+    esac
+  elif [ "$1" = ":" ]; then
+    run_segment; n=""; ppn=""; envs=(); cmd=(); shift
+  else
+    cmd+=("$1"); shift
+  fi
+done
+[ ${#cmd[@]} -gt 0 ] && run_segment
+exit "${FAKE_MPI_STATUS:-$worst}"

@@ -38,7 +38,7 @@ fi
 nsock=$(lscpu | grep Socket | awk '{print $2}')
 cpsock=$(lscpu | grep "per sock" | awk '{print $4}')
 hardware_npcores=$((nsock*cpsock))                          # total number of physical cores in the node (ignoring hyperthreads)
-hardware_ngpus=$(ls /proc/driver/nvidia/gpus/ | wc -l)       # total number of GPUs in the node
+hardware_ngpus=$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ | wc -l)  # total number of GPUs in the node (the override is for tests/)
 # the numactl and nvidia-smi view of the node
 nctl_corelist=($(numactl -s | grep physcpubind | egrep -o "[0-9]+"))                                  # array of logical cores from numactl
 nctl_pcorelist=($(echo "${nctl_corelist[@]}" | awk 'BEGIN{ RS=" " } $0 < max' max=$hardware_npcores)) # array of physical cores from numactl

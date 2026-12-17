@@ -1,0 +1,6 @@
+cpu_bind derecho-cpu 3x40: H2 ranks share cpus
+gpu_bind interleaved 16x1: H2 ranks share cpus
+gpu_bind interleaved 3x1: H2 ranks share cpus
+gpu_bind interleaved 4x1: H2 ranks share cpus
+gpu_bind interleaved 5x1: H2 ranks share cpus
+gpu_bind interleaved 8x1: H2 ranks share cpus

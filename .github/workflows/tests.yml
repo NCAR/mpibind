@@ -1,0 +1,13 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # NCAR systems use gawk; Ubuntu defaults to mawk
+      - run: sudo apt-get install -y gawk && sudo update-alternatives --set awk /usr/bin/gawk
+      - run: tests/run.sh -v
