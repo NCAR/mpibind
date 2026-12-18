@@ -1,9 +1,10 @@
 #!/bin/bash
 # Stand-in application: prints what it was given, one line.
-printf 'REPORT rank=%s cpus=%s cvd=%s gpu_support=%s ucx_tls=%s omp=%s places=%s bind=%s order=%s args=' \
+printf 'REPORT rank=%s cpus=%s cvd=%s gpu_support=%s ucx_tls=%s omp=%s places=%s bind=%s order=%s rocr=%s args=' \
   "${PMI_RANK:-$OMPI_COMM_WORLD_RANK}" "${FAKE_BOUND_CPUS-}" "${CUDA_VISIBLE_DEVICES-unset}" \
   "${MPICH_GPU_SUPPORT_ENABLED-unset}" "${UCX_TLS-unset}" "${OMP_NUM_THREADS-unset}" \
-  "${OMP_PLACES-unset}" "${OMP_PROC_BIND-unset}" "${CUDA_DEVICE_ORDER-unset}"
+  "${OMP_PLACES-unset}" "${OMP_PROC_BIND-unset}" "${CUDA_DEVICE_ORDER-unset}" \
+  "${ROCR_VISIBLE_DEVICES-unset}"
 for a in "$@"; do printf '[%s]' "$a"; done
 echo
 exit "${FAKE_APP_STATUS:-0}"

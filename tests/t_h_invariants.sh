@@ -9,7 +9,19 @@ ncores_of () { awk '/^Socket/{s=$2} /per socket/{c=$4} END{print s*c}' "$FAKE_HW
 # the cpus a rank may use: physical cores (no hyperthread siblings) in the job's cpuset
 allowed_of () { local nc; nc=$(ncores_of); tr ' ' '\n' < "$FAKE_HW/physcpubind" | awk -v m="$nc" 'NF && $1<m'; }
 numa_of_cpu () { awk -v c="$1" '/^node [0-9]+ cpus:/{for(i=4;i<=NF;i++) if($i==c) print $2}' "$FAKE_HW/numactl_H.out"; }
-numa_of_gpu () { awk '{print $NF}' "$FAKE_HW/topo_i_$1.out"; }
+# NUMA node of GPU index $1: NVIDIA from nvidia-smi topo -i; AMD from the PCI
+# device of the $1-th KFD GPU node
+numa_of_gpu () {
+  if [ -f "$FAKE_HW/topo_i_$1.out" ]; then awk '{print $NF}' "$FAKE_HW/topo_i_$1.out"; return; fi
+  local d bus; d=$(for n in $(ls "$FAKE_HW/kfd/nodes" | sort -n); do
+    [ "$(cat "$FAKE_HW/kfd/nodes/$n/gpu_id")" != 0 ] && echo "$n"; done | sed -n "$(( $1 + 1 ))p")
+  bus=$(awk '$1=="location_id"{l=$2} $1=="domain"{m=$2} END{printf "%04x:%02x:%02x.%x", m, int(l/256)%256, int(l/8)%32, l%8}' "$FAKE_HW/kfd/nodes/$d/properties")
+  cat "$FAKE_HW/pci_devices/$bus/numa_node"
+}
+ngpus_of () {
+  if [ -f "$FAKE_HW/nvidia-smi_L.out" ]; then wc -l < "$FAKE_HW/nvidia-smi_L.out"
+  else grep -lv '^0$' "$FAKE_HW"/kfd/nodes/*/gpu_id | wc -l; fi
+}
 
 # check_cpu FIXTURE RANKS THREADS: print one line per violated invariant
 check_cpu () {
@@ -31,7 +43,7 @@ check_cpu () {
 # check_gpu FIXTURE RANKS
 check_gpu () {
   local fx=$1 n=$2 tag="gpu_bind $1 ${2}x1" out st
-  use_fixture "$fx"; local ok ng; ok=$(allowed_of | paste -sd' '); ng=$(wc -l < "$FAKE_HW/nvidia-smi_L.out")
+  use_fixture "$fx"; local ok ng; ok=$(allowed_of | paste -sd' '); ng=$(ngpus_of)
   out=$(bind_all gpu_bind cray-mpich "$n"); st=$?
   [ $st -eq 0 ] || { echo "$tag: a rank failed"; return; }
   local all; all=$(awk '{print $2}' <<<"$out" | while read -r c; do expand_cpus "$c" || echo BAD; done | tr ' ' '\n')
@@ -55,7 +67,7 @@ check_gpu () {
 
 test_h_invariants () {
   local v=() fx n t nc
-  for fx in derecho-cpu derecho-gpu casper-v100-4 casper-a100 casper-htc; do
+  for fx in derecho-cpu derecho-gpu casper-v100-4 casper-a100 casper-htc casper-mi300a; do
     use_fixture $fx; nc=$(allowed_of | wc -l)
     for t in 1 4 40; do for n in 1 3 5 16 128; do
       # every layout that fits, and the small oversubscribed ones (H6)
@@ -64,7 +76,7 @@ test_h_invariants () {
       fi
     done; done
   done
-  for fx in derecho-gpu casper-v100-4 casper-v100-8 casper-a100 casper-v100-4-shared interleaved; do
+  for fx in derecho-gpu casper-v100-4 casper-v100-8 casper-a100 casper-v100-4-shared interleaved casper-mi300a; do
     use_fixture $fx; nc=$(allowed_of | wc -l)
     for n in 1 3 4 5 8 16; do
       [ "$n" -le "$nc" ] && mapfile -t -O ${#v[@]} v < <(check_gpu $fx $n)

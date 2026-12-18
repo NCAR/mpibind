@@ -27,4 +27,18 @@ if [ -f "$src/proc_nvidia_gpus.list" ] && grep -q '^GPU [0-9]' "$src/nvidia-smi_
   mkdir "$dst/proc_nvidia_gpus"
   while read -r bus; do : > "$dst/proc_nvidia_gpus/$bus"; done < "$src/proc_nvidia_gpus.list"
 fi
+# AMD side: the KFD topology (gpu_id and properties per node) and the PCI NUMA
+# data of the AMD (vendor 0x1002) DRM devices
+if [ -f "$src/kfd_nodes.txt" ]; then
+  cp "$src/drm_devices.txt" "$dst/"
+  awk -v dst="$dst/kfd/nodes" '
+    /^== / { n = $2; sub(/.*\//, "", n); d = dst "/" n; system("mkdir -p " d)
+             g = $3; sub(/gpu_id=/, "", g); print g > (d "/gpu_id"); close(d "/gpu_id"); next }
+    { print >> (d "/properties") }' "$src/kfd_nodes.txt"
+  while read -r card path vendor numa cpus; do
+    [ "$vendor" = vendor=0x1002 ] || continue
+    d="$dst/pci_devices/${path##*/}"; mkdir -p "$d"
+    echo "${numa#numa_node=}" > "$d/numa_node"; echo "${cpus#local_cpulist=}" > "$d/local_cpulist"
+  done < "$src/drm_devices.txt"
+fi
 echo "imported $src -> $dst"; ls "$dst"

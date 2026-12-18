@@ -98,6 +98,7 @@ parse_chunk () {
    ranks=${kv[mpiprocs]:-1}
    threads=${kv[ompthreads]:-1}
    gpus=${kv[ngpus]:-0}
+   chunk_gpu_type=${kv[gpu_type]}
    for field in mpiprocs ompthreads ngpus; do
       if [ -n "${kv[$field]+set}" ] && [[ ! "${kv[$field]}" =~ ^[0-9]+$ ]]; then
          echo "mpibind: error: select chunk '$chunk': $field must be a whole number" >&2
@@ -359,12 +360,34 @@ for c in "${chunks[@]}"; do
       fi
       uses_gpus=1
    fi
+   if [ $nseg -eq 0 ] && [[ "$chunk_bind" == */gpu_bind ]]; then
+      head_gpu_type=$chunk_gpu_type   # the first chunk includes this (the head) node
+   fi
    if [ $nseg -gt 0 ]; then
       mpicmd+=(:)
    fi
    mpicmd+=("${chunk_args[@]}" "$chunk_bind" "${exec_args[@]}")
    nseg=$((nseg+1))
 done
+
+# Cross-check: gpu_bind detects the GPU vendor on each node; here a gpu_type in
+# the first chunk is compared with the GPUs on this node, which that chunk includes
+if [ -n "$head_gpu_type" ]; then
+   case ",$head_gpu_type," in
+      *,mi*|*,gfx*|*,amdgpu,*) want=amd ;;
+      *,[vahl][0-9]*|*,gp[0-9]*|*,nvgpu,*|*,cc[0-9]*) want=nvidia ;;
+      *) want="" ;;
+   esac
+   have=""
+   if [ -n "$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ 2>/dev/null)" ]; then
+      have=nvidia
+   elif grep -qv '^0$' "${MPIBIND_TEST_KFD_DIR:-/sys/class/kfd/kfd/topology/nodes}"/*/gpu_id 2>/dev/null; then
+      have=amd
+   fi
+   if [ -n "$want" ] && [ -n "$have" ] && [ "$want" != "$have" ]; then
+      warn "PBS_SELECT asks for gpu_type=$head_gpu_type ($want GPUs), but this node has $have GPUs; binding for $have"
+   fi
+fi
 
 if [ -n "$launch_helper" ] && ! which $launch_helper >& /dev/null; then
    module load linaro-forge 2> /dev/null

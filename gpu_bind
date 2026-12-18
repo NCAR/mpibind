@@ -2,13 +2,15 @@
 # gpu_bind: give one MPI rank a GPU and cores near it, then exec the program.
 # mpibind runs this for every rank; it is not meant to be run directly.
 #
-# GPUs: one nvidia-smi query lists the GPUs the job can see; each GPU's NUMA node
-# comes from sysfs. Ranks are spread evenly over the GPUs, consecutive ranks on
-# the same GPU (6 ranks on 4 GPUs: 0 0 1 1 2 3). When ranks share a GPU, the
-# first rank on the node warns and says how they will share it (MPS, time
-# slicing in the Default compute mode, or not at all in Exclusive_Process).
-# CUDA_VISIBLE_DEVICES is the nvidia-smi index, with CUDA_DEVICE_ORDER=PCI_BUS_ID
-# so that CUDA numbers the GPUs the same way.
+# GPUs: the vendor is detected on each node. NVIDIA: one nvidia-smi query lists
+# the GPUs the job can see. AMD: the KFD topology in sysfs lists them, in the
+# order ROCm numbers them. Each GPU's NUMA node comes from sysfs. Ranks are spread
+# evenly over the GPUs, consecutive ranks on the same GPU (6 ranks on 4 GPUs:
+# 0 0 1 1 2 3). When ranks share a GPU, the first rank on the node warns and says
+# how they will share it (MPS, time slicing, or not at all in Exclusive_Process).
+# NVIDIA: CUDA_VISIBLE_DEVICES is the nvidia-smi index, with
+# CUDA_DEVICE_ORDER=PCI_BUS_ID so that CUDA numbers the GPUs the same way.
+# AMD: ROCR_VISIBLE_DEVICES is the ROCm index.
 # Cores (one per OpenMP thread, using one hardware thread per core):
 #  - GPU-local: each rank gets cores on its GPU's NUMA node, by its position
 #    among the ranks whose GPUs share that NUMA node.
@@ -90,11 +92,7 @@ case "$LMOD_FAMILY_MPI" in
     grank=$PMI_RANK; lrank=$PMI_LOCAL_RANK; lsize=$PMI_LOCAL_SIZE ;;
   openmpi)
     grank=$OMPI_COMM_WORLD_RANK; lrank=$OMPI_COMM_WORLD_LOCAL_RANK; lsize=$OMPI_COMM_WORLD_LOCAL_SIZE
-    # Casper RoCE: keep UCX off the UD transport, which can hang. A user setting wins.
-    host=$(hostname)
-    if [[ -z "${UCX_TLS:-}" && ( "$host" == *casper* || "$host" == *crhtc* ) ]]; then
-      export UCX_TLS=dc_x,self,sm,cuda
-    fi ;;
+    ;;
   *)
     echo "mpibind: error: mpibind requires cray-mpich or openmpi for binding GPU applications" >&2
     exit 2 ;;
@@ -109,23 +107,61 @@ threads_per_rank
 read_topology
 need=$((lsize * nthds))
 
-# The GPUs this job can see, from one nvidia-smi call. In a shared allocation
-# the device cgroup hides the others and nvidia-smi numbers the visible ones
-# from 0; /proc still lists all of the node's GPUs.
-hardware_ngpus=$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ 2>/dev/null | wc -l)  # the override is for tests/
-gpus=(); gpu_uuid=(); gpu_numa=(); gpu_mode=()
-while IFS=', ' read -r idx uuid bus mode; do
-  [[ "$idx" =~ ^[0-9]+$ ]] || continue
-  # NUMA node from sysfs: the PCI domain is 8 hex digits in nvidia-smi, 4 in sysfs
-  bus=${bus,,}; dom=${bus%%:*}; bus=${dom: -4}:${bus#*:}
-  n=$(cat "${MPIBIND_TEST_PCI_DIR:-/sys/bus/pci/devices}/$bus/numa_node" 2>/dev/null)
-  gpus+=("$idx"); gpu_uuid+=("$uuid"); gpu_mode+=("$mode"); gpu_numa+=("$n")
-done < <(nvidia-smi --query-gpu=index,uuid,pci.bus_id,compute_mode --format=csv,noheader 2>/dev/null)
+# The GPUs this job can see. Test overrides: MPIBIND_TEST_GPU_DIR (/proc),
+# MPIBIND_TEST_KFD_DIR and MPIBIND_TEST_PCI_DIR (sysfs).
+pci_dir=${MPIBIND_TEST_PCI_DIR:-/sys/bus/pci/devices}
+kfd_dir=${MPIBIND_TEST_KFD_DIR:-/sys/class/kfd/kfd/topology/nodes}
+gpus=(); gpu_uuid=(); gpu_numa=(); gpu_mode=(); gpu_bus=()
+if [ -n "$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ 2>/dev/null)" ]; then
+  # NVIDIA, from one nvidia-smi call. In a shared allocation the device cgroup
+  # hides the other GPUs and nvidia-smi numbers the visible ones from 0; /proc
+  # still lists all of the node's GPUs.
+  vendor=nvidia
+  hardware_ngpus=$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ | wc -l)
+  while IFS=', ' read -r idx uuid bus mode; do
+    [[ "$idx" =~ ^[0-9]+$ ]] || continue
+    # the PCI domain is 8 hex digits in nvidia-smi, 4 in sysfs
+    bus=${bus,,}; dom=${bus%%:*}; bus=${dom: -4}:${bus#*:}
+    gpus+=("$idx"); gpu_uuid+=("$uuid"); gpu_mode+=("$mode"); gpu_bus+=("$bus")
+    gpu_numa+=("$(cat "$pci_dir/$bus/numa_node" 2>/dev/null)")
+  done < <(nvidia-smi --query-gpu=index,uuid,pci.bus_id,compute_mode --format=csv,noheader 2>/dev/null)
+else
+  # AMD, from the KFD topology: GPU nodes have a non-zero gpu_id and are numbered
+  # by ROCm in node order. location_id encodes the PCI bus/device/function.
+  # PBS on Casper allocates all of an AMD node's GPUs, so no cgroup hides any.
+  vendor=amd
+  idx=0
+  for node in $(ls "$kfd_dir" 2>/dev/null | sort -n); do
+    gid=$(cat "$kfd_dir/$node/gpu_id" 2>/dev/null)
+    [[ "$gid" =~ ^[0-9]+$ ]] && [ "$gid" -ne 0 ] || continue
+    loc=$(awk '$1 == "location_id" {print $2}' "$kfd_dir/$node/properties")
+    dom=$(awk '$1 == "domain" {print $2}' "$kfd_dir/$node/properties")
+    bus=$(printf '%04x:%02x:%02x.%x' "${dom:-0}" $(( (loc >> 8) & 255 )) $(( (loc >> 3) & 31 )) $(( loc & 7 )))
+    gpus+=("$idx"); gpu_uuid+=(""); gpu_mode+=("Default"); gpu_bus+=("$bus")
+    gpu_numa+=("$(cat "$pci_dir/$bus/numa_node" 2>/dev/null)")
+    idx=$((idx + 1))
+  done
+  hardware_ngpus=${#gpus[@]}
+fi
 ngpus=${#gpus[@]}
 if [ "$ngpus" -eq 0 ]; then
-  echo "mpibind: error: $(hostname): nvidia-smi lists no GPUs for this job" >&2
+  if [ "$vendor" = nvidia ]; then
+    echo "mpibind: error: $(hostname): nvidia-smi lists no GPUs for this job" >&2
+  else
+    echo "mpibind: error: $(hostname): no NVIDIA or AMD GPUs found on this node" >&2
+  fi
   exit 1
 fi
+
+# Casper RoCE, Open MPI: keep UCX off the UD transport, which can hang, and add
+# the GPU transport for the vendor. A user setting wins.
+if [ "$LMOD_FAMILY_MPI" == "openmpi" ]; then
+  host=$(hostname)
+  if [[ -z "${UCX_TLS:-}" && ( "$host" == *casper* || "$host" == *crhtc* ) ]]; then
+    if [ "$vendor" = amd ]; then export UCX_TLS=dc_x,self,sm,rocm; else export UCX_TLS=dc_x,self,sm,cuda; fi
+  fi
+fi
+
 # sysfs gives -1 when the firmware reports no locality; on a node whose cores
 # are all on one NUMA node, that node is the answer
 one_numa=$(printf '%s\n' "${core_node[@]}" | sort -u)
@@ -152,7 +188,9 @@ if [ "$lrank" -eq 0 ] && [ "$lsize" -gt "$ngpus" ]; then
   for ((g = 0; g < ngpus && g < lsize; g++)); do
     [ "${gpu_mode[g]}" = "Exclusive_Process" ] && excl+="${excl:+, }${gpus[g]}"
   done
-  if [ -p "${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control" ]; then
+  if [ "$vendor" = amd ]; then
+    warn "$share; AMD GPUs time-slice between processes"
+  elif [ -p "${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control" ]; then
     warn "$share; the MPS daemon is running, so they share each GPU through MPS"
   elif [ -n "$excl" ]; then
     if [[ "$excl" == *,* ]]; then excl="GPUs $excl are"; else excl="GPU $excl is"; fi
@@ -224,14 +262,22 @@ else
   fi
 fi
 
-# Restrict this rank to the selected GPU and bind to the selected cores. The
-# index is in PCI order, as nvidia-smi numbers GPUs; CUDA_DEVICE_ORDER makes
-# CUDA use the same order (plan decision 3). A user's setting wins.
-export CUDA_DEVICE_ORDER=${CUDA_DEVICE_ORDER:-PCI_BUS_ID}
-export CUDA_VISIBLE_DEVICES=$local_gpu
-export MPIBIND_GPU_UUID=${gpu_uuid[rank_gpu[lrank]]}
+# Restrict this rank to the selected GPU and bind to the selected cores.
+export MPIBIND_GPU_BUS=${gpu_bus[rank_gpu[lrank]]}
+if [ "$vendor" = nvidia ]; then
+  # The index is in PCI order, as nvidia-smi numbers GPUs; CUDA_DEVICE_ORDER
+  # makes CUDA use the same order (plan decision 3). A user's setting wins.
+  export CUDA_DEVICE_ORDER=${CUDA_DEVICE_ORDER:-PCI_BUS_ID}
+  export CUDA_VISIBLE_DEVICES=$local_gpu
+  export MPIBIND_GPU_UUID=${gpu_uuid[rank_gpu[lrank]]}
+  gpu_report="CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID"
+else
+  # ROCR_VISIBLE_DEVICES applies to HIP and OpenMP offload alike
+  export ROCR_VISIBLE_DEVICES=$local_gpu
+  gpu_report="ROCR DEVICE: $ROCR_VISIBLE_DEVICES, PCI: $MPIBIND_GPU_BUS"
+fi
 if [ "$enable_logs" -eq 1 ]; then
-  echo "rank: $grank, cores: ${bind:-unbound (oversubscribed)}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > "$tmp_logdir/rankinfo.$grank"
+  echo "rank: $grank, cores: ${bind:-unbound (oversubscribed)}, $gpu_report" > "$tmp_logdir/rankinfo.$grank"
 fi
 if [ -n "$bind" ]; then
   exec numactl -C "$bind" "$@"

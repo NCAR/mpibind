@@ -7,10 +7,11 @@
 # and topo -i takes the new index (seen on a real shared Casper V100 node).
 #   --query-gpu=index,uuid,pci.bus_id,compute_mode --format=csv,noheader
 #                      query_gpu.csv plus ", $FAKE_COMPUTE_MODE" (default Default)
-# $FAKE_SMI_FAIL=1 fails every call, as nvidia-smi does on a CPU node.
+# $FAKE_SMI_FAIL=1, or a fixture without NVIDIA GPUs, fails every call, as
+# nvidia-smi does on CPU and AMD nodes.
 # Every call is appended to $FAKE_SMI_LOG if set.
 [ -n "$FAKE_SMI_LOG" ] && echo "nvidia-smi $*" >> "$FAKE_SMI_LOG"
-if [ -n "$FAKE_SMI_FAIL" ]; then
+if [ -n "$FAKE_SMI_FAIL" ] || [ ! -f "$FAKE_HW/query_gpu.csv" ]; then
   echo "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver." >&2
   exit 9
 fi

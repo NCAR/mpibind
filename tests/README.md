@@ -44,12 +44,16 @@ that stops occurring fails the run too; regenerate with
   | `casper-v100-8` | casper08, 2x18 cores, 2 NUMA, 8 V100 | whole node |
   | `casper-v100-4-shared` | casper29, 4 cores and 2 of 4 V100 | shared |
   | `casper-htc` | crhtc65, 1x64 cores, 1 NUMA | shared, 8 cores |
+  | `casper-mi300a` | casper60, 4x24 cores, 4 NUMA, 4 AMD MI300A | whole node |
   | `casper-v100-4` | casper25, 2x18 cores, 2 NUMA, 4 V100 | whole node |
   | `interleaved` | synthetic: GPUs sharing a NUMA node are not adjacent | whole node |
 
   Synthetic ones come from `fixtures/make-synthetic.py`. In a shared allocation the
   device cgroup hides the other GPUs: `nvidia-smi` numbers the allocated ones from 0,
   while `/proc/driver/nvidia/gpus` still lists them all. `FAKE_GPUS` models that.
+  AMD fixtures carry the KFD topology (`kfd/nodes/<n>/{gpu_id,properties}`) and
+  every GPU fixture a sysfs PCI tree (`pci_devices/<bus>/numa_node`). Casper's
+  `amdgpu` queue requires `ngpus=4`, so AMD nodes are never shared by GPU.
 - One test seam in the scripts: `gpu_bind` reads `MPIBIND_TEST_GPU_DIR` in place of
   `/proc/driver/nvidia/gpus` when it is set.
 
