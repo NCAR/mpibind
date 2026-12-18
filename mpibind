@@ -76,8 +76,10 @@ warn () {
 # Parse one chunk of the PBS select line ("N:key=val:key=val...") and set
 #   chunk_args  the mpiexec arguments for the chunk (array)
 #   chunk_bind  the bind script for it: gpu_bind if ngpus > 0, else cpu_bind
-# Keys are matched exactly; ompthreads defaults to 1. A malformed chunk
-# prints an error and returns 1.
+# Keys are matched exactly. mpiprocs and ompthreads default to 1: PBS does not
+# write a default mpiprocs into PBS_SELECT, and one bound rank per node is
+# better than a rank free to float between CPUs. A malformed chunk prints an
+# error and returns 1.
 parse_chunk () {
    local chunk=$1 field nodes ranks threads gpus
    local -A kv=()
@@ -93,13 +95,9 @@ parse_chunk () {
          kv[${field%%=*}]=${field#*=}
       fi
    done
-   ranks=${kv[mpiprocs]}
+   ranks=${kv[mpiprocs]:-1}
    threads=${kv[ompthreads]:-1}
    gpus=${kv[ngpus]:-0}
-   if [ -z "$ranks" ]; then
-      echo "mpibind: error: select chunk '$chunk' has no mpiprocs=N; add it to the select line" >&2
-      return 1
-   fi
    for field in mpiprocs ompthreads ngpus; do
       if [ -n "${kv[$field]+set}" ] && [[ ! "${kv[$field]}" =~ ^[0-9]+$ ]]; then
          echo "mpibind: error: select chunk '$chunk': $field must be a whole number" >&2
