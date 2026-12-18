@@ -4,6 +4,7 @@
 #   casper-v100-4: 2 x 18 cores, GPUs 0,1 on NUMA 0 (cores 0-17), GPUs 2,3 on NUMA 1 (18-35)
 #   casper-v100-8: as above, GPUs 0-3 on NUMA 0, GPUs 4-7 on NUMA 1
 #   interleaved:   2 x 8 cores, GPUs 0,2 on NUMA 0 and GPUs 1,3 on NUMA 1
+#   casper-mi300a: 4 x 24 cores (AMD MI300A APUs), NUMA n = cores 24n..24n+23, GPU g on NUMA g
 export enable_logs=0
 
 overlap () { awk '{print $2}' <<<"$1" | while read -r c; do expand_cpus "$c" | tr ' ' '\n'; done | sort -n | uniq -d | paste -sd' '; }
@@ -173,4 +174,29 @@ test_g20_nvidia_smi_failure_is_an_error () {
   local out; out=$(bind_one gpu_bind cray-mpich 0 1 2>&1); local st=$?
   assert_status 1 "$st"
   assert_contains "$out" "nvidia-smi lists no GPUs for this job"
+}
+test_g21_amd_mi300a_exclusive () {
+  use_fixture casper-mi300a; export FAKE_HOST=casper60
+  assert_eq "0 0 0;1 24 1;2 48 2;3 72 3" "$(flat "$(bind_all gpu_bind openmpi 4)")"
+  export OMP_NUM_THREADS=4
+  assert_eq "0 0-3 0;1 4-7 0;2 24-27 1;3 28-31 1;4 48-51 2;5 52-55 2;6 72-75 3;7 76-79 3" \
+    "$(flat "$(bind_all gpu_bind openmpi 8)")" "8 ranks x 4 threads"
+  local out; out=$(bind_one gpu_bind openmpi 1 4 2>/dev/null)
+  assert_contains "$out" "cvd=unset " "no CUDA_VISIBLE_DEVICES on AMD"
+  assert_contains "$out" "order=unset " "no CUDA_DEVICE_ORDER on AMD"
+  assert_contains "$out" "rocr=1 "
+  assert_contains "$out" "ucx_tls=dc_x,self,sm,rocm " "Casper Open MPI: ROCm transport"
+}
+test_g22_amd_report_and_sharing () {
+  use_fixture casper-mi300a; export enable_logs=1 tmp_logdir=$TW/logs; mkdir -p "$tmp_logdir"
+  bind_one gpu_bind openmpi 1 4 >/dev/null
+  assert_eq "rank: 1, cores: 24, ROCR DEVICE: 1, PCI: 0000:41:00.0" "$(cat "$tmp_logdir/rankinfo.1")"
+  assert_contains "$(bind_one gpu_bind openmpi 0 8 2>&1 >/dev/null)" \
+    "8 ranks share 4 GPUs (2 ranks per GPU, consecutive ranks on the same GPU); AMD GPUs time-slice between processes"
+}
+test_g23_no_gpus_of_either_vendor () {
+  use_fixture derecho-cpu
+  local out; out=$(bind_one gpu_bind cray-mpich 0 1 2>&1); local st=$?
+  assert_status 1 "$st"
+  assert_contains "$out" "no NVIDIA or AMD GPUs found on this node"
 }

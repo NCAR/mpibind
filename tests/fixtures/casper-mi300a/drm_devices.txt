@@ -1,0 +1,5 @@
+/sys/class/drm/card0/device /sys/devices/pci0000:30/0000:30:03.3/0000:31:00.0/0000:32:00.0 vendor=0x1a03 numa_node=0 local_cpulist=0-23,96-119
+/sys/class/drm/card17/device /sys/devices/pci0000:80/0000:80:07.1/0000:82:00.0 vendor=0x1002 numa_node=2 local_cpulist=48-71,144-167
+/sys/class/drm/card1/device /sys/devices/pci0000:00/0000:00:07.1/0000:02:00.0 vendor=0x1002 numa_node=0 local_cpulist=0-23,96-119
+/sys/class/drm/card25/device /sys/devices/pci0000:c0/0000:c0:07.1/0000:c1:00.0 vendor=0x1002 numa_node=3 local_cpulist=72-95,168-191
+/sys/class/drm/card9/device /sys/devices/pci0000:40/0000:40:07.1/0000:41:00.0 vendor=0x1002 numa_node=1 local_cpulist=24-47,120-143

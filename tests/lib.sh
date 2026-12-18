@@ -28,11 +28,11 @@ assert_status () {    # expected actual [message]
 use_fixture () {      # name: a directory under tests/fixtures
   export FAKE_HW=$TESTS/fixtures/$1
   [ -d "$FAKE_HW" ] || fail "no fixture $1"
-  if [ -d "$FAKE_HW/proc_nvidia_gpus" ]; then
-    export MPIBIND_TEST_GPU_DIR=$FAKE_HW/proc_nvidia_gpus MPIBIND_TEST_PCI_DIR=$FAKE_HW/pci_devices
-  else
-    mkdir -p "$TW/nogpus"; export MPIBIND_TEST_GPU_DIR=$TW/nogpus
-  fi
+  mkdir -p "$TW/nogpus" "$TW/nokfd"
+  export MPIBIND_TEST_GPU_DIR=$TW/nogpus MPIBIND_TEST_KFD_DIR=$TW/nokfd MPIBIND_TEST_PCI_DIR=$FAKE_HW/pci_devices
+  [ -d "$FAKE_HW/proc_nvidia_gpus" ] && export MPIBIND_TEST_GPU_DIR=$FAKE_HW/proc_nvidia_gpus
+  [ -d "$FAKE_HW/kfd/nodes" ] && export MPIBIND_TEST_KFD_DIR=$FAKE_HW/kfd/nodes
+  return 0
 }
 
 # ---- running cpu_bind / gpu_bind directly, one rank at a time ----------------------
@@ -53,7 +53,8 @@ bind_one () {
   ( set_rank "$mpi" "$lrank" "$lrank" "$lsize"; "$ROOT/$script" "$TESTS/fakes/report" "$@" )
 }
 # bind_all SCRIPT MPI LSIZE: run every local rank (8 at a time); prints one line per rank:
-#   "<rank> <cpus> <cuda_visible_devices>"; returns non-zero if any rank failed.
+#   "<rank> <cpus> <gpu>", where gpu is CUDA_VISIBLE_DEVICES, or ROCR_VISIBLE_DEVICES
+#   on AMD; returns non-zero if any rank failed.
 bind_all () {
   local script=$1 mpi=$2 lsize=$3 r st=0 d
   d=$(mktemp -d "$TW/bind_all.XXXX")
@@ -65,7 +66,8 @@ bind_all () {
   for ((r=0; r<lsize; r++)); do
     [ "$(cat "$d/$r.st")" = 0 ] || st=1
     local out; out=$(grep '^REPORT' "$d/$r.out")
-    printf '%s %s %s\n' "$r" "$(field cpus "$out")" "$(field cvd "$out")"
+    local gpu; gpu=$(field cvd "$out"); [ "$gpu" = unset ] && gpu=$(field rocr "$out")
+    printf '%s %s %s\n' "$r" "$(field cpus "$out")" "$gpu"
   done
   return $st
 }

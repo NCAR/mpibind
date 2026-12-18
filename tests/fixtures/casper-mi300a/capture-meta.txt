@@ -1,0 +1,6 @@
+fixture=casper-mi300a host=casper60 date=2026-12-17T22:10:16-07:00
+PBS_JOBID=7226009.casper-pbs
+PBS_SELECT=1:ncpus=192:mem=480gb:ngpus=4:gpu_type=mi300a:ompthreads=1:Qlist=amdgpu:os=opensuse15
+CUDA_VISIBLE_DEVICES=unset
+Cpus_allowed_list:	0-191
+Mems_allowed_list:	0-3

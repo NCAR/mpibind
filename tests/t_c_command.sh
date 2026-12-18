@@ -122,3 +122,21 @@ test_c10_slingshot_rank_limit () {
   FAKE_HOST=casper44 mpibind_run "1:ncpus=128:mpiprocs=256" openmpi 256 ./app
   assert_status 0 "$STATUS" "Casper"
 }
+test_c11_gpu_type_cross_check () {
+  # the vendor comes from the node; a gpu_type for the other vendor only warns
+  use_fixture casper-mi300a
+  mpibind_run "1:ncpus=192:mpiprocs=4:ngpus=4:gpu_type=mi300a" openmpi 4 ./app
+  assert_not_contains "$OUT" "warning" "matching vendor"
+  mpibind_run "1:ncpus=36:mpiprocs=4:ngpus=4:gpu_type=v100_4way" openmpi 4 ./app
+  assert_status 0 "$STATUS"
+  assert_contains "$OUT" "asks for gpu_type=v100_4way (nvidia GPUs), but this node has amd GPUs; binding for amd"
+  mpibind_run "1:ncpus=36:mpiprocs=4:ngpus=4:gpu_type=gp100" openmpi 4 ./app
+  assert_contains "$OUT" "gpu_type=gp100 (nvidia GPUs)" "gp100 is NVIDIA"
+  use_fixture derecho-gpu
+  mpibind_run "1:ncpus=64:mpiprocs=4:ngpus=4:gpu_type=a100" cray-mpich 4 ./app
+  assert_not_contains "$OUT" "warning" "Derecho a100"
+  mpibind_run "1:ncpus=192:mpiprocs=4:ngpus=4:gpu_type=mi300a,mi300a_4way" cray-mpich 4 ./app
+  assert_contains "$OUT" "(amd GPUs), but this node has nvidia GPUs"
+  mpibind_run "1:ncpus=4:mpiprocs=2+1:ncpus=64:mpiprocs=4:ngpus=4:gpu_type=mi300a" cray-mpich 6 ./app
+  assert_not_contains "$OUT" "warning" "GPU chunk is not on this node"
+}
