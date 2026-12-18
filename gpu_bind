@@ -1,111 +1,205 @@
 #!/bin/bash
+# gpu_bind: give one MPI rank a GPU and cores near it, then exec the program.
+# mpibind runs this for every rank; it is not meant to be run directly.
+#
+# GPUs: ranks are spread evenly over the visible GPUs, consecutive ranks on the
+# same GPU (6 ranks on 4 GPUs: 0 0 1 1 2 3). Several ranks per GPU need MPS or a
+# shared compute mode; the first rank on the node warns when that happens.
+# Cores (one per OpenMP thread, using one hardware thread per core):
+#  - GPU-local: each rank gets cores on its GPU's NUMA node, by its position
+#    among the ranks whose GPUs share that NUMA node.
+#  - If that is not possible (no NUMA information for a GPU, or a NUMA node
+#    without enough cores in the cpuset), ranks are packed contiguously over the
+#    cores the job may use, and the first rank on the node warns.
+#  - oversubscribed (ranks x threads > cores): ranks are left unbound and
+#    OMP_PLACES/OMP_PROC_BIND are not set, with a warning, as in cpu_bind.
+
+# ---- common to cpu_bind and gpu_bind (tests/t_a_static.sh checks the copies match) ----
+warn () {
+  echo "mpibind: warning: $(hostname): $*" >&2
+}
+
+# Set nthds, the threads per rank: the first level of OMP_NUM_THREADS (4 in
+# "4,2"), or 1 with a warning if that is not a positive number. Needs lrank.
+threads_per_rank () {
+  if [[ -z "$OMP_NUM_THREADS" ]]; then
+    export OMP_NUM_THREADS=1
+  fi
+  nthds=${OMP_NUM_THREADS%%,*}
+  if [[ ! "$nthds" =~ ^[0-9]+$ ]] || [ $((10#$nthds)) -lt 1 ]; then
+    [ "$lrank" -eq 0 ] && warn "OMP_NUM_THREADS=$OMP_NUM_THREADS is not a positive whole number; binding 1 core per rank"
+    nthds=1
+  fi
+  nthds=$((10#$nthds))
+}
+
+# Read the cores the job may use, in socket order: core_cpu[i] is the lowest
+# CPU of core i in the cpuset (hyperthread siblings are not used), core_sock[i]
+# and core_node[i] its socket and NUMA node. Sets navail (cores in the cpuset)
+# and hardware_npcores (physical cores in the node).
+read_topology () {
+  local cpuset topology s c n
+  cpuset=$(numactl -s | sed -n 's/^physcpubind: *//p')
+  topology=$(LC_ALL=C lscpu -p=CPU,CORE,SOCKET,NODE | awk -F, -v set="$cpuset" '
+    BEGIN { n = split(set, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
+    /^#/  { next }
+    { key = $3 ":" $2
+      if (!(key in seen)) { seen[key] = 1; total++ }
+      if (($1 in ok) && (!(key in cpu) || $1 + 0 < cpu[key])) { cpu[key] = $1 + 0; sock[key] = $3 + 0; node[key] = $4 + 0 } }
+    END { print "total", total + 0; for (k in cpu) print sock[k], cpu[k], node[k] }')
+  hardware_npcores=$(awk '$1 == "total" {print $2}' <<< "$topology")
+  core_sock=(); core_cpu=(); core_node=()
+  while read -r s c n; do
+    core_sock+=("$s"); core_cpu+=("$c"); core_node+=("$n")
+  done < <(awk '$1 != "total"' <<< "$topology" | sort -k1,1n -k2,2n)
+  navail=${#core_cpu[@]}
+}
+
+# compress a list of CPU ids into numactl/cpuset form, e.g. "0-3,64,66-67"
+cpu_list () {
+  local out="" first="" prev="" c
+  for c in $(printf '%s\n' "$@" | sort -n); do
+    if [ -n "$prev" ] && [ "$c" -eq $((prev + 1)) ]; then
+      prev=$c; continue
+    fi
+    [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
+    first=$c; prev=$c
+  done
+  [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
+  echo "$out"
+}
+# ---- end of common code ----
 
 # tmp_logdir should be set in the mpibind calling script
-if [ $enable_logs -eq 1 ]; then
-  if [ -z "$tmp_logdir" ]; then
-      echo "ERROR: tmp_logdir is undefined, it should be set by mpibind!"
-      echo "($0 is not intended to be called directly)"
-      exit 1
-  fi
+enable_logs=${enable_logs:-0}
+if [ "$enable_logs" -eq 1 ] && [ -z "$tmp_logdir" ]; then
+  echo "mpibind: error: tmp_logdir is undefined, it should be set by mpibind" >&2
+  echo "($0 is not intended to be called directly)" >&2
+  exit 1
 fi
 
 # Set variables used in binding calculations according to the MPI family
-if [ $LMOD_FAMILY_MPI == "cray-mpich" ]; then
-  export MPICH_GPU_SUPPORT_ENABLED=1
-  grank=$PMI_RANK
-  lrank=$PMI_LOCAL_RANK
-  lsize=$PMI_LOCAL_SIZE
-elif [ $LMOD_FAMILY_MPI == "openmpi" ]; then
-  grank=$OMPI_COMM_WORLD_RANK
-  lrank=$OMPI_COMM_WORLD_LOCAL_RANK
-  lsize=$OMPI_COMM_WORLD_LOCAL_SIZE
-  # Casper RoCE: keep UCX off the UD transport, which can hang. A user setting wins.
-  host=$(hostname)
-  if [[ -z "${UCX_TLS:-}" && ( "$host" == *casper* || "$host" == *crhtc* ) ]]; then
-    export UCX_TLS=dc_x,self,sm,cuda
-  fi
-else
-  >&2 echo "Error: mpibind requires cray-mpich or openmpi for binding GPU applications"
-  exit 2
-fi
+case "$LMOD_FAMILY_MPI" in
+  cray-mpich)
+    # GPU-aware MPI unless the user chose otherwise
+    export MPICH_GPU_SUPPORT_ENABLED=${MPICH_GPU_SUPPORT_ENABLED:-1}
+    grank=$PMI_RANK; lrank=$PMI_LOCAL_RANK; lsize=$PMI_LOCAL_SIZE ;;
+  openmpi)
+    grank=$OMPI_COMM_WORLD_RANK; lrank=$OMPI_COMM_WORLD_LOCAL_RANK; lsize=$OMPI_COMM_WORLD_LOCAL_SIZE
+    # Casper RoCE: keep UCX off the UD transport, which can hang. A user setting wins.
+    host=$(hostname)
+    if [[ -z "${UCX_TLS:-}" && ( "$host" == *casper* || "$host" == *crhtc* ) ]]; then
+      export UCX_TLS=dc_x,self,sm,cuda
+    fi ;;
+  *)
+    echo "mpibind: error: mpibind requires cray-mpich or openmpi for binding GPU applications" >&2
+    exit 2 ;;
+esac
 
 # Set the NIC policy to GPU by default (MPICH specific, but harmless for OpenMPI)
 if [[ -z "$MPICH_OFI_NIC_POLICY" ]]; then
    export MPICH_OFI_NIC_POLICY=GPU
 fi
 
-# hardware view of the node
-nsock=$(lscpu | grep Socket | awk '{print $2}')
-cpsock=$(lscpu | grep "per sock" | awk '{print $4}')
-hardware_npcores=$((nsock*cpsock))                          # total number of physical cores in the node (ignoring hyperthreads)
-hardware_ngpus=$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ | wc -l)  # total number of GPUs in the node (the override is for tests/)
-# the numactl and nvidia-smi view of the node
-nctl_corelist=($(numactl -s | grep physcpubind | egrep -o "[0-9]+"))                                  # array of logical cores from numactl
-nctl_pcorelist=($(echo "${nctl_corelist[@]}" | awk 'BEGIN{ RS=" " } $0 < max' max=$hardware_npcores)) # array of physical cores from numactl
-nctl_npcores=${#nctl_pcorelist[@]}                                                                    # number of physical cores from numactl
-nvsmi_ngpus=$(nvidia-smi -L | wc -l)                                                                  # number of GPUs assigned from nvidia-smi
+threads_per_rank
+read_topology
+need=$((lsize * nthds))
 
-# check if the number of physical cores from numactl is consistent with the hardware
-# and if the number of gpus from nvidia-smi is consistent with the hardware
-# to determine if we can bind for exclusive node usage and optimal affinity
-if [ $nctl_npcores -lt $hardware_npcores ] || [ $nvsmi_ngpus -lt $hardware_ngpus ]; then
-  # bind for shared node usage
-  # have rank 0 print a warning message about the shared node assumption
-  if [ $grank -eq 0 ]; then
-    echo "Binding for shared node usage on $nctl_npcores of the $hardware_npcores available CPU cores"
-    echo "                             and $nvsmi_ngpus of the $hardware_ngpus available GPUs. Affinity may not be optimal."
-  fi
-  cores=(${nctl_pcorelist[@]})
-  local_gpus=($(nvidia-smi -L | egrep -o "GPU\s+[0-9]+" | awk '{print $2}'))
-  local_gpu=${local_gpus[lrank%${#local_gpus[@]}]}
-  local_core=${cores[lrank%${#cores[@]}]}
+# The GPUs this job can see. In a shared allocation the device cgroup hides the
+# others and nvidia-smi numbers the visible ones from 0; /proc still lists all.
+hardware_ngpus=$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ | wc -l)  # the override is for tests/
+smi_list=$(nvidia-smi -L 2>/dev/null)
+gpus=($(sed -n 's/^GPU \([0-9]\+\):.*/\1/p' <<< "$smi_list"))
+ngpus=${#gpus[@]}
+if [ "$ngpus" -eq 0 ]; then
+  echo "mpibind: error: $(hostname): nvidia-smi lists no GPUs for this job" >&2
+  exit 1
+fi
+# NUMA node of each GPU ("" when nvidia-smi reports none)
+gpu_numa=()
+for g in "${gpus[@]}"; do
+  n=$(nvidia-smi topo -i "$g" -C 2>/dev/null | awk '{print $NF}')
+  [[ "$n" =~ ^[0-9]+$ ]] || n=""
+  gpu_numa+=("$n")
+done
+
+# GPU of every local rank: floor or ceiling of lsize/ngpus ranks per GPU
+base=$((lsize / ngpus)); rem=$((lsize % ngpus))
+rank_gpu=()
+for ((g = 0; g < ngpus; g++)); do
+  count=$((base + (g < rem ? 1 : 0)))
+  for ((i = 0; i < count; i++)); do rank_gpu+=("$g"); done
+done
+local_gpu=${gpus[rank_gpu[lrank]]}
+
+if [ "$lrank" -eq 0 ] && [ "$lsize" -gt "$ngpus" ]; then
+  per=$base; [ "$rem" -gt 0 ] && per="$base-$((base + 1))"
+  warn "$lsize ranks share $ngpus GPUs ($per ranks per GPU, consecutive ranks on the same GPU);" \
+    "this needs MPS or a GPU compute mode that allows several processes"
+fi
+if [ "$grank" -eq 0 ] && { [ "$navail" -lt "$hardware_npcores" ] || [ "$ngpus" -lt "$hardware_ngpus" ]; }; then
+  echo "mpibind: binding for shared node usage on $navail of the $hardware_npcores cores and $ngpus of the $hardware_ngpus GPUs. Affinity may not be optimal." >&2
+fi
+
+bind=""     # this rank's CPUs; empty means unbound
+if [ "$navail" -eq 0 ] || [ "$need" -gt "$navail" ]; then
+  # oversubscribed: leave every rank unbound
+  [ "$lrank" -eq 0 ] && warn "$lsize ranks x $nthds threads need $need cores, but $navail are available;" \
+    "ranks are not bound to CPUs and OMP_PLACES/OMP_PROC_BIND are not set by mpibind, so the OS schedules them freely"
 else
-  # bind for exclusive node usage
-
-  # calculate the number of ranks bound to each GPU
-  # we are not assuming all GPUs have the same number of ranks bound to them
-  base=$((lsize/nvsmi_ngpus));
-  rem=$((lsize%nvsmi_ngpus));
-  
-  # the below nested loop creates a list of the GPUs local to each rank
-  local_gpus=()
-  rank=0;
-  for (( g=0; g<nvsmi_ngpus; g++ )); do
-    count=$base;
-    if [ $g -lt $rem ]; then
-      count=$(($count+1));
+  if [[ -z "$OMP_PLACES" ]]; then
+    export OMP_PLACES=threads
+  fi
+  if [[ -z "$OMP_PROC_BIND" ]]; then
+    export OMP_PROC_BIND=close
+  fi
+  # GPU-local binding is possible if every rank's GPU has a NUMA node with
+  # enough cores in the cpuset for all the ranks on it
+  why=""
+  declare -A numa_need=() numa_have=()
+  for ((r = 0; r < lsize; r++)); do
+    n=${gpu_numa[rank_gpu[r]]}
+    if [ -z "$n" ]; then
+      why="nvidia-smi reports no NUMA node for GPU ${gpus[rank_gpu[r]]}"; break
     fi
-
-    for ((i=0; i<$count; i++)); do
-      local_gpus+=($g);
-      rank=$((rank+1));
+    numa_need[$n]=$(( ${numa_need[$n]:-0} + nthds ))
+  done
+  for ((i = 0; i < navail; i++)); do
+    numa_have[${core_node[i]}]=$(( ${numa_have[${core_node[i]}]:-0} + 1 ))
+  done
+  if [ -z "$why" ]; then
+    for n in "${!numa_need[@]}"; do
+      if [ "${numa_need[$n]}" -gt "${numa_have[$n]:-0}" ]; then
+        why="NUMA node $n has ${numa_have[$n]:-0} of the ${numa_need[$n]} cores its ranks need"; break
+      fi
     done
-  done
-  # set the local GPU for this rank
-  local_gpu=${local_gpus[lrank]}
-
-  # Find the NUMA node associated with the selected GPU
-  # and calculate how many ranks share the same NUMA node.
-  # Assign a unique core from the NUMA node to this rank.
-  local_nnode=$(nvidia-smi topo -i $local_gpu -C | awk '{print $NF}')
-  nnode_ranks=()
-  for r in $(seq 0 $(( lsize - 1 ))); do
-    r_nnode=$(nvidia-smi topo -i ${local_gpus[r]} -C | awk '{print $NF}')
-    if [ $r_nnode -eq $local_nnode ]; then
-      nnode_ranks+=($r)
-    fi
-  done
-  nnode_nranks=${#nnode_ranks[@]}
-  nn_core_str=$(numactl -H | grep "node $local_nnode cpus")
-  nn_cores=($(echo "${nn_core_str#*:}" | awk 'BEGIN{ RS=" " } $0 < max' max=$nctl_npcores | egrep -o "[0-9]+"))
-  local_core=${nn_cores[lrank%nnode_nranks]}
+  fi
+  if [ -z "$why" ]; then
+    # position of this rank among the ranks whose GPUs are on its NUMA node
+    my_numa=${gpu_numa[rank_gpu[lrank]]}
+    pos=0
+    for ((r = 0; r < lrank; r++)); do
+      [ "${gpu_numa[rank_gpu[r]]}" = "$my_numa" ] && pos=$((pos + 1))
+    done
+    numa_cores=()
+    for ((i = 0; i < navail; i++)); do
+      [ "${core_node[i]}" = "$my_numa" ] && numa_cores+=("${core_cpu[i]}")
+    done
+    bind=$(cpu_list "${numa_cores[@]:pos*nthds:nthds}")
+  else
+    [ "$lrank" -eq 0 ] && warn "cannot bind ranks to cores near their GPUs: $why;" \
+      "ranks are bound to contiguous cores in the order of the cpuset instead"
+    bind=$(cpu_list "${core_cpu[@]:lrank*nthds:nthds}")
+  fi
 fi
 
-# Restrict this rank to the selected GPU and bind to the selected core
+# Restrict this rank to the selected GPU and bind to the selected cores
 export CUDA_VISIBLE_DEVICES=$local_gpu
-export MPIBIND_GPU_UUID=$(nvidia-smi -L | grep "GPU $CUDA_VISIBLE_DEVICES:" | egrep -o "GPU-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+-[a-f,0-9]+")
-if [ $enable_logs -eq 1 ]; then
-  echo "rank: $grank, cores: ${local_core}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > $tmp_logdir/rankinfo.$grank
+export MPIBIND_GPU_UUID=$(sed -n "s/^GPU $local_gpu: .*(UUID: \(GPU-[0-9a-f-]*\)).*/\1/p" <<< "$smi_list")
+if [ "$enable_logs" -eq 1 ]; then
+  echo "rank: $grank, cores: ${bind:-unbound (oversubscribed)}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > "$tmp_logdir/rankinfo.$grank"
 fi
-
-exec numactl -C "$local_core" "$@"
+if [ -n "$bind" ]; then
+  exec numactl -C "$bind" "$@"
+fi
+exec "$@"

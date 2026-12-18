@@ -13,9 +13,61 @@
 # Any case other than a plain binding prints a warning from the first rank on
 # each node that says what was done.
 
+# ---- common to cpu_bind and gpu_bind (tests/t_a_static.sh checks the copies match) ----
 warn () {
   echo "mpibind: warning: $(hostname): $*" >&2
 }
+
+# Set nthds, the threads per rank: the first level of OMP_NUM_THREADS (4 in
+# "4,2"), or 1 with a warning if that is not a positive number. Needs lrank.
+threads_per_rank () {
+  if [[ -z "$OMP_NUM_THREADS" ]]; then
+    export OMP_NUM_THREADS=1
+  fi
+  nthds=${OMP_NUM_THREADS%%,*}
+  if [[ ! "$nthds" =~ ^[0-9]+$ ]] || [ $((10#$nthds)) -lt 1 ]; then
+    [ "$lrank" -eq 0 ] && warn "OMP_NUM_THREADS=$OMP_NUM_THREADS is not a positive whole number; binding 1 core per rank"
+    nthds=1
+  fi
+  nthds=$((10#$nthds))
+}
+
+# Read the cores the job may use, in socket order: core_cpu[i] is the lowest
+# CPU of core i in the cpuset (hyperthread siblings are not used), core_sock[i]
+# and core_node[i] its socket and NUMA node. Sets navail (cores in the cpuset)
+# and hardware_npcores (physical cores in the node).
+read_topology () {
+  local cpuset topology s c n
+  cpuset=$(numactl -s | sed -n 's/^physcpubind: *//p')
+  topology=$(LC_ALL=C lscpu -p=CPU,CORE,SOCKET,NODE | awk -F, -v set="$cpuset" '
+    BEGIN { n = split(set, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
+    /^#/  { next }
+    { key = $3 ":" $2
+      if (!(key in seen)) { seen[key] = 1; total++ }
+      if (($1 in ok) && (!(key in cpu) || $1 + 0 < cpu[key])) { cpu[key] = $1 + 0; sock[key] = $3 + 0; node[key] = $4 + 0 } }
+    END { print "total", total + 0; for (k in cpu) print sock[k], cpu[k], node[k] }')
+  hardware_npcores=$(awk '$1 == "total" {print $2}' <<< "$topology")
+  core_sock=(); core_cpu=(); core_node=()
+  while read -r s c n; do
+    core_sock+=("$s"); core_cpu+=("$c"); core_node+=("$n")
+  done < <(awk '$1 != "total"' <<< "$topology" | sort -k1,1n -k2,2n)
+  navail=${#core_cpu[@]}
+}
+
+# compress a list of CPU ids into numactl/cpuset form, e.g. "0-3,64,66-67"
+cpu_list () {
+  local out="" first="" prev="" c
+  for c in $(printf '%s\n' "$@" | sort -n); do
+    if [ -n "$prev" ] && [ "$c" -eq $((prev + 1)) ]; then
+      prev=$c; continue
+    fi
+    [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
+    first=$c; prev=$c
+  done
+  [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
+  echo "$out"
+}
+# ---- end of common code ----
 
 # tmp_logdir should be set in the mpibind calling script
 enable_logs=${enable_logs:-0}
@@ -38,49 +90,9 @@ case "$LMOD_FAMILY_MPI" in
     exit 2 ;;
 esac
 
-# threads per rank: the first level of OMP_NUM_THREADS (e.g. 4 in "4,2")
-if [[ -z "$OMP_NUM_THREADS" ]]; then
-  export OMP_NUM_THREADS=1
-fi
-nthds=${OMP_NUM_THREADS%%,*}
-if [[ ! "$nthds" =~ ^[0-9]+$ ]] || [ $((10#$nthds)) -lt 1 ]; then
-  [ "$lrank" -eq 0 ] && warn "OMP_NUM_THREADS=$OMP_NUM_THREADS is not a positive whole number; binding 1 core per rank"
-  nthds=1
-fi
-nthds=$((10#$nthds))
-
-# Cores the job may use, in socket order: one line "socket cpu" per physical
-# core in the cpuset, where cpu is that core's lowest CPU in the cpuset
-# (hyperthread siblings are not used). Also counts the node's physical cores.
-cpuset=$(numactl -s | sed -n 's/^physcpubind: *//p')
-topology=$(LC_ALL=C lscpu -p=CPU,CORE,SOCKET,NODE | awk -F, -v set="$cpuset" '
-  BEGIN { n = split(set, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
-  /^#/  { next }
-  { key = $3 ":" $2
-    if (!(key in seen)) { seen[key] = 1; total++ }
-    if (($1 in ok) && (!(key in cpu) || $1 + 0 < cpu[key])) { cpu[key] = $1 + 0; sock[key] = $3 + 0 } }
-  END { print "total", total + 0; for (k in cpu) print sock[k], cpu[k] }')
-hardware_npcores=$(awk '$1 == "total" {print $2}' <<< "$topology")
-core_sock=(); core_cpu=()
-while read -r s c; do
-  core_sock+=("$s"); core_cpu+=("$c")
-done < <(awk '$1 != "total"' <<< "$topology" | sort -k1,1n -k2,2n)
-navail=${#core_cpu[@]}
+threads_per_rank
+read_topology
 need=$((lsize * nthds))
-
-# compress a list of CPU ids into numactl/cpuset form, e.g. "0-3,64,66-67"
-cpu_list () {
-  local out="" first="" prev="" c
-  for c in $(printf '%s\n' "$@" | sort -n); do
-    if [ -n "$prev" ] && [ "$c" -eq $((prev + 1)) ]; then
-      prev=$c; continue
-    fi
-    [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
-    first=$c; prev=$c
-  done
-  [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
-  echo "$out"
-}
 
 bind=""     # this rank's CPUs; empty means unbound
 if [ "$navail" -eq 0 ] || [ "$need" -gt "$navail" ]; then

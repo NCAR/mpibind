@@ -109,4 +109,20 @@ mpibind_run () {
     ARGV="<mpiexec not run>"; ARGS="<mpiexec not run>"
   fi
 }
+# Oversubscribed (plan decision 1): every rank runs unbound, OMP_PLACES/OMP_PROC_BIND
+# are not set, and the first rank on the node warns and says so.
+assert_unbound () {   # assert_unbound SCRIPT LSIZE: all ranks unbound, one warning that explains
+  local script=$1 lsize=$2 r out warn=0
+  export FAKE_BIND_LOG=$TW/binds; rm -f "$TW/binds"
+  for ((r=0; r<lsize; r++)); do
+    out=$(bind_one "$script" cray-mpich $r "$lsize" 2>&1) || fail "rank $r failed: $out"
+    assert_contains "$out" "cpus= " "rank $r bound"
+    assert_contains "$out" "places=unset bind=unset" "rank $r OMP binding"
+    grep -q 'mpibind: warning:.*ranks are not bound' <<<"$out" && warn=$((warn+1))
+    [ $r -eq 0 ] && assert_contains "$out" "ranks are not bound to CPUs" "rank 0 warning"
+  done
+  assert_eq 1 "$warn" "warnings per node"
+  [ ! -s "$TW/binds" ] || fail "numactl -C was called: $(cat "$TW/binds")"
+}
+
 tmpdirs_left () { find "$TMPDIR" -maxdepth 1 -name 'mpibind.tmpdir.*' | wc -l; }

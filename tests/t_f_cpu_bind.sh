@@ -17,24 +17,9 @@ test_f1_exclusive_two_sockets () {
   got=$(bind_all cpu_bind cray-mpich 3 | awk '{print $2}' | paste -sd' ')
   assert_eq "0 1 64" "$got" "3 ranks x 1 thread (odd count)"
 }
-# Oversubscribed (plan decision 1): every rank runs unbound, OMP_PLACES/OMP_PROC_BIND
-# are not set, and the first rank on the node warns and says so.
-assert_unbound () {   # assert_unbound LSIZE: all ranks unbound, one warning that explains
-  local lsize=$1 r out warn=0
-  export FAKE_BIND_LOG=$TW/binds; rm -f "$TW/binds"
-  for ((r=0; r<lsize; r++)); do
-    out=$(bind_one cpu_bind cray-mpich $r "$lsize" 2>&1) || fail "rank $r failed: $out"
-    assert_contains "$out" "cpus= " "rank $r bound"
-    assert_contains "$out" "places=unset bind=unset" "rank $r OMP binding"
-    grep -q 'mpibind: warning:' <<<"$out" && warn=$((warn+1))
-    [ $r -eq 0 ] && assert_contains "$out" "ranks are not bound to CPUs" "rank 0 warning"
-  done
-  assert_eq 1 "$warn" "warnings per node"
-  [ ! -s "$TW/binds" ] || fail "numactl -C was called: $(cat "$TW/binds")"
-}
 test_f1_oversubscribed_exclusive () {
   use_fixture derecho-cpu; export OMP_NUM_THREADS=64
-  assert_unbound 4
+  assert_unbound cpu_bind 4
   local out; out=$(bind_one cpu_bind cray-mpich 0 4 2>&1)
   assert_contains "$out" "4 ranks x 64 threads need 256 cores, but 128 are available"
 }
@@ -56,11 +41,11 @@ test_f4_cores_not_divisible_by_threads () {
   # 6 cores, 4 threads: one rank fits (cores 4 and 5 stay idle), two do not
   use_fixture derecho-cpu; export OMP_NUM_THREADS=4 FAKE_PHYSCPUBIND="0 1 2 3 4 5"
   assert_contains "$(bind_one cpu_bind cray-mpich 0 1 2>/dev/null)" "cpus=0-3 "
-  assert_unbound 2
+  assert_unbound cpu_bind 2
 }
 test_f5_oversubscribed_shared () {
   use_fixture derecho-cpu; export FAKE_PHYSCPUBIND="0 1 2 3"
-  assert_unbound 6
+  assert_unbound cpu_bind 6
 }
 test_f6_omp_defaults () {
   use_fixture derecho-cpu
