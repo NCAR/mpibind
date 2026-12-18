@@ -1,0 +1,4 @@
+0 00000000:03:00.0 numa_node=3 local_cpulist=48-63,112-127
+1 00000000:41:00.0 numa_node=2 local_cpulist=32-47,96-111
+2 00000000:82:00.0 numa_node=1 local_cpulist=16-31,80-95
+3 00000000:C1:00.0 numa_node=0 local_cpulist=0-15,64-79

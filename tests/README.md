@@ -31,9 +31,25 @@ that stops occurring fails the run too; regenerate with
   `ddt`/`map`, plus `report`, an application that prints its binding and arguments.
   The fake `mpiexec` either records its argv (default) or, with
   `FAKE_MPI_MODE=spawn`, runs every rank with the MPI rank variables set.
-- `fixtures/<node>/` hold the command output the fakes replay. They are
-  **synthetic** for now (`fixtures/make-synthetic.py`); plan Step 2 replaces them
-  with captures from real nodes.
+- `fixtures/<node>/` hold the command output the fakes replay. Most are captured on
+  real nodes: submit `fixtures/capture.pbs` (read-only; usage in its header), then
+  `fixtures/import-capture.sh CAPTURE_DIR NAME`. `capture-meta.txt` records the
+  host, job and `PBS_SELECT`; `gpu_sysfs.txt` the PCI NUMA locality of each GPU.
+
+  | Fixture | Node | Allocation |
+  |---|---|---|
+  | `derecho-cpu` | dec0289, 2x64 cores, 8 NUMA | whole node |
+  | `derecho-gpu` | deg0075, 1x64 cores, 4 NUMA, 4 A100 | whole node |
+  | `casper-a100` | casper44, 2x64 cores, 2 NUMA, 4 A100 | whole node |
+  | `casper-v100-8` | casper08, 2x18 cores, 2 NUMA, 8 V100 | whole node |
+  | `casper-v100-4-shared` | casper29, 4 cores and 2 of 4 V100 | shared |
+  | `casper-htc` | crhtc65, 1x64 cores, 1 NUMA | shared, 8 cores |
+  | `casper-v100-4` | synthetic until a whole-node capture runs | whole node |
+  | `interleaved` | synthetic: GPUs sharing a NUMA node are not adjacent | whole node |
+
+  Synthetic ones come from `fixtures/make-synthetic.py`. In a shared allocation the
+  device cgroup hides the other GPUs: `nvidia-smi` numbers the allocated ones from 0,
+  while `/proc/driver/nvidia/gpus` still lists them all. `FAKE_GPUS` models that.
 - One test seam in the scripts: `gpu_bind` reads `MPIBIND_TEST_GPU_DIR` in place of
   `/proc/driver/nvidia/gpus` when it is set.
 

@@ -68,3 +68,14 @@ test_c7_casper_openmpi_mca_flags () {
   mpibind_run "1:ncpus=4:mpiprocs=2" openmpi 2 ./app
   assert_not_contains "$ARGS" "--mca" "Open MPI on Derecho"
 }
+
+test_c8_select_as_pbs_rewrites_it () {
+  # PBS_SELECT as seen inside real jobs (fixtures/*/capture-meta.txt), with mpiprocs
+  # added: PBS appends ompthreads, Qlist, os and on Derecho CPU nodes ngpus=0
+  mpibind_run "1:ncpus=128:mem=235gb:mpiprocs=128:ompthreads=1:Qlist=cpu:ngpus=0" cray-mpich 128 ./app
+  assert_eq "-n 128 -ppn 128 --cpu-bind none -env OMP_NUM_THREADS=1 D/cpu_bind ./app" "$ARGS" "derecho cpu"
+  mpibind_run "1:ncpus=64:mem=487gb:ngpus=4:mpiprocs=4:ompthreads=1:Qlist=a100" cray-mpich 4 ./app
+  assert_eq "-n 4 -ppn 4 --cpu-bind none -env OMP_NUM_THREADS=1 D/gpu_bind ./app" "$ARGS" "derecho gpu"
+  mpibind_run "1:ncpus=36:mem=300gb:ngpus=8:gpu_type=v100_8way:mpiprocs=8:ompthreads=1:Qlist=nvgpu:os=opensuse15" openmpi 8 ./app
+  assert_eq "-np 8 --map-by ppr:8:node --bind-to none --oversubscribe -x OMP_NUM_THREADS=1 -x TMPDIR D/gpu_bind ./app" "$ARGS" "casper v100"
+}

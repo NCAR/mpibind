@@ -32,8 +32,12 @@ test_g2_numa_shared_by_non_adjacent_gpus () {
   assert_eq "" "$(overlap "$out")" "ranks share cores"
 }
 test_g3_shared_gpu_and_core_subset () {
+  # real capture: 4 cores and 2 of 4 GPUs, both on NUMA 1; nvidia-smi calls them 0 and 1
+  use_fixture casper-v100-4-shared
+  assert_eq "0 18 0;1 19 1" "$(flat "$(bind_all gpu_bind openmpi 2)")"
+  # whole-node GPUs 1 and 2 (NUMA 2 and 1) with cores on NUMA 1
   use_fixture derecho-gpu; export FAKE_PHYSCPUBIND="16 17 18 19" FAKE_GPUS="1 2"
-  assert_eq "0 16 1;1 17 2" "$(flat "$(bind_all gpu_bind cray-mpich 2)")"
+  assert_eq "0 16 0;1 17 1" "$(flat "$(bind_all gpu_bind cray-mpich 2)")" "derecho subset"
 }
 test_g4_mps_ranks_packed_floor_ceil () {
   use_fixture derecho-gpu
@@ -67,8 +71,8 @@ test_g7_gpu_support_default_on () {
 }
 test_g8_cuda_visible_devices_is_index () {
   # current scheme: the nvidia-smi index (plan decision 3 may change this to the UUID)
-  use_fixture derecho-gpu; export FAKE_GPUS="2 3"
-  assert_contains "$(bind_one gpu_bind cray-mpich 1 2)" "cvd=3"
+  use_fixture derecho-gpu
+  assert_contains "$(bind_one gpu_bind cray-mpich 3 4)" "cvd=3"
 }
 test_g9_report_matches_binding () {
   use_fixture derecho-gpu; export enable_logs=1 tmp_logdir=$TW/logs; mkdir -p "$tmp_logdir"
@@ -76,7 +80,7 @@ test_g9_report_matches_binding () {
   out=$(bind_all gpu_bind cray-mpich 8)
   for r in $(seq 0 7); do
     read -r _ cpu gpu <<<"$(awk -v r=$r '$1==r' <<<"$out")"
-    assert_eq "rank: $r, cores: $cpu, CUDA DEVICE: $gpu, UUID: GPU-$(printf %08x "$gpu")-aaaa-bbbb-cccc-dddddddddddd" \
+    assert_eq "rank: $r, cores: $cpu, CUDA DEVICE: $gpu, UUID: $(sed -n "s/^GPU $gpu: .*UUID: \(.*\))/\1/p" "$FAKE_HW/nvidia-smi_L.out")" \
       "$(cat "$tmp_logdir/rankinfo.$r")" "rank $r"
   done
 }
