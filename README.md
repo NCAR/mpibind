@@ -4,8 +4,8 @@ mpibind launches MPI applications on Derecho and Casper and binds each rank, and
 its OpenMP threads, to cores, plus a GPU for GPU jobs. It takes the layout from
 the PBS select statement: you do not repeat rank, thread or GPU counts on the
 launch line. The same launch line works with Cray MPICH, Open MPI and Intel MPI
-(Intel MPI for CPU jobs only). Binding is done with standard Linux tools (lscpu,
-numactl, sysfs, nvidia-smi), not with the MPI library's own binding options.
+(Intel MPI for CPU jobs only). Binding is done with standard Linux tools (sysfs,
+numactl, nvidia-smi), not with the MPI library's own binding options.
 
 ## Usage
 ```

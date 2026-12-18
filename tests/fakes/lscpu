@@ -1,8 +1,6 @@
 #!/bin/bash
-# Fake lscpu: prints $FAKE_HW/lscpu.out, or for -p=CPU,CORE,SOCKET,NODE (the
-# only parsable column set the scripts use) $FAKE_HW/lscpu_p.out
-case "$1" in
-  "") cat "$FAKE_HW/lscpu.out" ;;
-  -p=CPU,CORE,SOCKET,NODE) cat "$FAKE_HW/lscpu_p.out" ;;
-  *) echo "fake lscpu: unsupported args: $*" >&2; exit 99 ;;
-esac
+# Fake lscpu that always fails: cpu_bind and gpu_bind read the topology from sysfs
+# (MPIBIND_TEST_SYS_DIR, built from the fixture's lscpu_p.out by tests/lib.sh), and
+# must not fall back to the login node's real lscpu.
+echo "fake lscpu: mpibind should not run lscpu (args: $*)" >&2
+exit 99

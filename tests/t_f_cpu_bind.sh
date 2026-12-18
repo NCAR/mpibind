@@ -97,13 +97,13 @@ test_f11_socket_share_too_big_packs_contiguously () {
   local out; out=$(bind_all cpu_bind cray-mpich 3)
   assert_eq "0-39 40-79 80-119" "$(awk '{print $2}' <<<"$out" | paste -sd' ')"
 }
-test_f12_topology_from_lscpu_not_numbering () {
+test_f12_topology_from_sysfs_not_numbering () {
   # C7: hyperthread siblings numbered next to each other (core c = CPUs 2c, 2c+1);
   # the old code assumed physical cores were 0..N-1 and bound CPU 1, a sibling of 0
   mkdir -p "$TW/hw"; cp "$TESTS/fixtures/interleaved/"{lscpu.out,numactl_H.out} "$TW/hw/"
   { echo "# CPU,Core,Socket,Node"
     for c in 0 1 2 3; do echo "$((2*c)),$c,0,0"; echo "$((2*c+1)),$c,0,0"; done; } > "$TW/hw/lscpu_p.out"
-  export FAKE_HW=$TW/hw FAKE_PHYSCPUBIND="0 1 2 3 4 5 6 7"
+  export FAKE_HW=$TW/hw FAKE_PHYSCPUBIND="0 1 2 3 4 5 6 7"; use_sysfs "$TW/sys"
   assert_eq "0 2 4 6" "$(bind_all cpu_bind cray-mpich 4 | awk '{print $2}' | paste -sd' ')"
 }
 test_f13_report_says_unbound () {
@@ -117,4 +117,25 @@ test_f14_partial_node_note_on_stderr () {
   assert_not_contains "$out" "partial node"
   assert_contains "$out" "cpus=28 "
   assert_contains "$(bind_one cpu_bind cray-mpich 0 2 2>&1 >/dev/null)" "using 8 of the 64 cores"
+}
+test_f15_sysfs_reader_matches_real_lscpu () {
+  # The scripts read the topology from sysfs instead of running lscpu (startup
+  # cost). On the machine running the tests, the bindings from the real sysfs must
+  # equal those from a fake sysfs built from the real lscpu's output.
+  [ -r /sys/devices/system/cpu/online ] && [ -x /usr/bin/lscpu ] || skip "no sysfs or lscpu here"
+  mkdir -p "$TW/hw"; LC_ALL=C /usr/bin/lscpu -p=CPU,CORE,SOCKET,NODE > "$TW/hw/lscpu_p.out"
+  export FAKE_HW=$TW/hw
+  local all half real fake note_real note_fake
+  all=$(grep -v '^#' "$TW/hw/lscpu_p.out" | cut -d, -f1 | paste -sd' ')
+  half=$(tr ' ' '\n' <<<"$all" | awk 'NR % 4 < 2' | paste -sd' ')    # partial node, siblings split
+  for set in "$all" "$half"; do
+    export FAKE_PHYSCPUBIND=$set
+    unset MPIBIND_TEST_SYS_DIR
+    real=$(bind_all cpu_bind cray-mpich 6); note_real=$(bind_one cpu_bind cray-mpich 0 6 2>&1 >/dev/null)
+    use_sysfs "$TW/sys"
+    fake=$(bind_all cpu_bind cray-mpich 6); note_fake=$(bind_one cpu_bind cray-mpich 0 6 2>&1 >/dev/null)
+    assert_eq "$fake" "$real" "bindings, cpuset of $(wc -w <<<"$set") CPUs"
+    assert_eq "$note_fake" "$note_real" "partial-node note"
+    assert_ne "" "$(awk '{print $2}' <<<"$real" | paste -sd '')" "no binding at all"
+  done
 }

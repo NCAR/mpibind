@@ -35,22 +35,44 @@ threads_per_rank () {
 # Read the cores the job may use, in socket order: core_cpu[i] is the lowest
 # CPU of core i in the cpuset (hyperthread siblings are not used), core_sock[i]
 # and core_node[i] its socket and NUMA node. Sets navail (cores in the cpuset)
-# and hardware_npcores (physical cores in the node).
+# and hardware_npcores (physical cores in the node). Reads only the sysfs files
+# it needs, in one awk: lscpu reads ~37 files per CPU, and with every rank of a
+# full node running it at once it took seconds. Test override:
+# MPIBIND_TEST_SYS_DIR (/sys/devices/system).
 read_topology () {
-  local cpuset topology s c n
+  local cpuset s c n
   cpuset=$(numactl -s | sed -n 's/^physcpubind: *//p')
-  topology=$(LC_ALL=C lscpu -p=CPU,CORE,SOCKET,NODE | awk -F, -v set="$cpuset" '
-    BEGIN { n = split(set, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
-    /^#/  { next }
-    { key = $3 ":" $2
-      if (!(key in seen)) { seen[key] = 1; total++ }
-      if (($1 in ok) && (!(key in cpu) || $1 + 0 < cpu[key])) { cpu[key] = $1 + 0; sock[key] = $3 + 0; node[key] = $4 + 0 } }
-    END { print "total", total + 0; for (k in cpu) print sock[k], cpu[k], node[k] }')
-  hardware_npcores=$(awk '$1 == "total" {print $2}' <<< "$topology")
   core_sock=(); core_cpu=(); core_node=()
-  while read -r s c n; do
-    core_sock+=("$s"); core_cpu+=("$c"); core_node+=("$n")
-  done < <(awk '$1 != "total"' <<< "$topology" | sort -k1,1n -k2,2n)
+  {
+    read -r _ hardware_npcores        # the first line is "-1 <physical cores in the node>"
+    while read -r s c n; do
+      core_sock+=("$s"); core_cpu+=("$c"); core_node+=("$n")
+    done
+  } < <(awk -v set="$cpuset" -v sys="${MPIBIND_TEST_SYS_DIR:-/sys/devices/system}" '
+    function line(f,   l) { if ((getline l < f) <= 0) l = ""; close(f); return l }
+    function expand(list, out,   n, r, i, b, c) {   # "0-3,8" -> out[0], .. out[3], out[8]
+      n = split(list, r, ",")
+      for (i = 1; i <= n; i++) {
+        if (split(r[i], b, "-") == 1) b[2] = b[1]
+        for (c = b[1] + 0; c <= b[2] + 0; c++) out[c] = 1
+      }
+    }
+    BEGIN {
+      n = split(set, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1
+      expand(line(sys "/node/online"), nodes)
+      for (d in nodes) { split("", m); expand(line(sys "/node/node" d "/cpulist"), m); for (c in m) node_of[c] = d }
+      expand(line(sys "/cpu/online"), cpus)
+      for (c in cpus) {
+        key = line(sys "/cpu/cpu" c "/topology/thread_siblings_list")   # the CPUs of its core
+        if (key == "") key = "cpu" c
+        if (!(key in seen)) { seen[key] = 1; total++ }
+        if ((c in ok) && (!(key in cpu) || c + 0 < cpu[key])) {
+          cpu[key] = c + 0; node[key] = node_of[c] + 0
+          sock[key] = line(sys "/cpu/cpu" c "/topology/physical_package_id") + 0
+        }
+      }
+      print -1, total + 0; for (k in cpu) print sock[k], cpu[k], node[k]
+    }' | sort -k1,1n -k2,2n)
   navail=${#core_cpu[@]}
 }
 

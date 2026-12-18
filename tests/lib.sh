@@ -30,9 +30,22 @@ use_fixture () {      # name: a directory under tests/fixtures
   [ -d "$FAKE_HW" ] || fail "no fixture $1"
   mkdir -p "$TW/nogpus" "$TW/nokfd"
   export MPIBIND_TEST_GPU_DIR=$TW/nogpus MPIBIND_TEST_KFD_DIR=$TW/nokfd MPIBIND_TEST_PCI_DIR=$FAKE_HW/pci_devices
+  # the fake sysfs is built once per fixture and shared by the tests of one run
+  use_sysfs "$(dirname "$TW")/sysfs/$1"
   [ -d "$FAKE_HW/proc_nvidia_gpus" ] && export MPIBIND_TEST_GPU_DIR=$FAKE_HW/proc_nvidia_gpus
   [ -d "$FAKE_HW/kfd/nodes" ] && export MPIBIND_TEST_KFD_DIR=$FAKE_HW/kfd/nodes
   return 0
+}
+
+# use_sysfs DIR: point the scripts at a fake /sys/devices/system in DIR, building it
+# from $FAKE_HW/lscpu_p.out first if DIR does not exist yet
+use_sysfs () {
+  if [ ! -d "$1" ]; then
+    mkdir -p "$(dirname "$1")"
+    /usr/bin/python3 "$TESTS/fixtures/make-sysfs.py" "$FAKE_HW/lscpu_p.out" "$1.$$" && mv "$1.$$" "$1" \
+      || fail "cannot build a fake sysfs from $FAKE_HW/lscpu_p.out"
+  fi
+  export MPIBIND_TEST_SYS_DIR=$1
 }
 
 # ---- running cpu_bind / gpu_bind directly, one rank at a time ----------------------
