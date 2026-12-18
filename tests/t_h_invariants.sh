@@ -17,6 +17,11 @@ check_cpu () {
   use_fixture "$fx"; local ok; ok=$(allowed_of | paste -sd' ')
   out=$(OMP_NUM_THREADS=$t bind_all cpu_bind cray-mpich "$n"); st=$?
   [ $st -eq 0 ] || { echo "$tag: a rank failed"; return; }
+  # H6: oversubscribed (plan decision 1): no rank is bound
+  if [ $((n*t)) -gt "$(wc -w <<<"$ok")" ]; then
+    [ -z "$(awk -F'[ ]' '$2 != ""' <<<"$out")" ] || echo "$tag: H6 oversubscribed but a rank is bound"
+    return
+  fi
   local all; all=$(awk '{print $2}' <<<"$out" | while read -r c; do expand_cpus "$c" || echo BAD; done | tr ' ' '\n')
   grep -q BAD <<<"$all" && echo "$tag: malformed cpu list"
   [ -z "$(awk -v ok="$ok" 'BEGIN{n=split(ok,a," "); for(i=1;i<=n;i++) in_set[a[i]]=1} !($1 in in_set)' <<<"$all")" ] ||
@@ -53,7 +58,10 @@ test_h_invariants () {
   for fx in derecho-cpu derecho-gpu casper-v100-4 casper-a100 casper-htc; do
     use_fixture $fx; nc=$(allowed_of | wc -l)
     for t in 1 4 40; do for n in 1 3 5 16 128; do
-      [ $((n*t)) -le "$nc" ] && mapfile -t -O ${#v[@]} v < <(check_cpu $fx $n $t)
+      # every layout that fits, and the small oversubscribed ones (H6)
+      if [ $((n*t)) -le "$nc" ] || [ "$n" -le 16 ]; then
+        mapfile -t -O ${#v[@]} v < <(check_cpu $fx $n $t)
+      fi
     done; done
   done
   for fx in derecho-gpu casper-v100-4 casper-v100-8 casper-a100 casper-v100-4-shared interleaved; do

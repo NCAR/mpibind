@@ -9,7 +9,7 @@ dst=$(cd "$(dirname "$0")" && pwd)/$name
 [ -f "$src/lscpu.out" ] && [ -f "$src/numactl_s.out" ] || { echo "not a capture: $src" >&2; exit 1; }
 rm -rf "$dst"; mkdir -p "$dst"
 
-cp "$src/lscpu.out" "$src/numactl_H.out" "$dst/"
+cp "$src/lscpu.out" "$src/lscpu_p.out" "$src/numactl_H.out" "$dst/"
 sed -n 's/^physcpubind: *//p' "$src/numactl_s.out" | sed 's/ *$//' > "$dst/physcpubind"
 
 # provenance, and the sysfs GPU locality that plan Step 8 may use in place of nvidia-smi

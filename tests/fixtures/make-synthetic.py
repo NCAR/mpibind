@@ -5,7 +5,7 @@ The other fixtures were captured on real nodes with capture.pbs and imported
 with import-capture.sh. interleaved is a layout no NCAR node has.
 
 Each fixture directory holds the files the fakes in tests/fakes read:
-  lscpu.out, physcpubind, numactl_H.out          (CPU side)
+  lscpu.out, lscpu_p.out, physcpubind, numactl_H.out   (CPU side)
   nvidia-smi_L.out, topo_i_<g>.out, proc_nvidia_gpus/<busid>   (GPU side)
 Run from anywhere: python3 tests/fixtures/make-synthetic.py
 """
@@ -35,6 +35,10 @@ for name, (ns, cps, tpc, nnuma, gpu_numa) in FIXTURES.items():
           f"Core(s) per socket:  {cps}\n"
           f"Socket(s):           {ns}\n"
           f"NUMA node(s):        {nnuma}\n")
+    # lscpu -p=CPU,CORE,SOCKET,NODE: hyperthread t of core c is CPU c + t*ncores
+    per = ncores // nnuma
+    rows = [f"{c + t * ncores},{c},{c // cps},{c // per}" for t in range(tpc) for c in range(ncores)]
+    write(os.path.join(d, "lscpu_p.out"), "# CPU,Core,Socket,Node\n" + "\n".join(rows) + "\n")
     write(os.path.join(d, "physcpubind"), " ".join(map(str, range(ncores * tpc))) + "\n")
     per = ncores // nnuma
     lines = [f"available: {nnuma} nodes (0-{nnuma - 1})"]

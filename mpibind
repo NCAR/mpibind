@@ -106,6 +106,11 @@ parse_chunk () {
    done
    # base 10, so that a leading zero is not read as octal
    nodes=$((10#$nodes)); ranks=$((10#$ranks)); threads=$((10#$threads)); gpus=$((10#$gpus))
+   # Derecho's Slingshot-11 NICs have resources for at most 254 ranks per node
+   if [ "$ranks" -gt 254 ] && ! on_casper; then
+      echo "mpibind: error: select chunk '$chunk': mpiprocs=$ranks is more than the 254 ranks per node that Derecho's Slingshot-11 network supports" >&2
+      return 1
+   fi
    case "$LMOD_FAMILY_MPI" in
       cray-mpich)
          chunk_args=(-n "$((nodes*ranks))" -ppn "$ranks" --cpu-bind none -env "OMP_NUM_THREADS=$threads") ;;

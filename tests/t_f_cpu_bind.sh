@@ -9,24 +9,34 @@ test_f1_exclusive_two_sockets () {
   use_fixture derecho-cpu
   local got
   got=$(bind_all cpu_bind cray-mpich 4 | awk '{print $2}' | paste -sd' ')
-  assert_eq "0-0 1-1 64-64 65-65" "$got" "4 ranks x 1 thread"
+  assert_eq "0 1 64 65" "$got" "4 ranks x 1 thread"
   export OMP_NUM_THREADS=16
   got=$(bind_all cpu_bind cray-mpich 8 | awk '{print $2}' | paste -sd' ')
   assert_eq "0-15 16-31 32-47 48-63 64-79 80-95 96-111 112-127" "$got" "8 ranks x 16 threads"
   export OMP_NUM_THREADS=1
   got=$(bind_all cpu_bind cray-mpich 3 | awk '{print $2}' | paste -sd' ')
-  assert_eq "0-0 1-1 64-64" "$got" "3 ranks x 1 thread (odd count)"
+  assert_eq "0 1 64" "$got" "3 ranks x 1 thread (odd count)"
 }
-xfail test_f1_oversubscribed_exclusive "C1: overlapping ranges and hyperthreads, no check"
+# Oversubscribed (plan decision 1): every rank runs unbound, OMP_PLACES/OMP_PROC_BIND
+# are not set, and the first rank on the node warns and says so.
+assert_unbound () {   # assert_unbound LSIZE: all ranks unbound, one warning that explains
+  local lsize=$1 r out warn=0
+  export FAKE_BIND_LOG=$TW/binds; rm -f "$TW/binds"
+  for ((r=0; r<lsize; r++)); do
+    out=$(bind_one cpu_bind cray-mpich $r "$lsize" 2>&1) || fail "rank $r failed: $out"
+    assert_contains "$out" "cpus= " "rank $r bound"
+    assert_contains "$out" "places=unset bind=unset" "rank $r OMP binding"
+    grep -q 'mpibind: warning:' <<<"$out" && warn=$((warn+1))
+    [ $r -eq 0 ] && assert_contains "$out" "ranks are not bound to CPUs" "rank 0 warning"
+  done
+  assert_eq 1 "$warn" "warnings per node"
+  [ ! -s "$TW/binds" ] || fail "numactl -C was called: $(cat "$TW/binds")"
+}
 test_f1_oversubscribed_exclusive () {
   use_fixture derecho-cpu; export OMP_NUM_THREADS=64
-  local out st; out=$(bind_all cpu_bind cray-mpich 4); st=$?
-  # policy undecided (plan decision 1): either fail, or bind without overlap
-  if [ $st -eq 0 ]; then
-    assert_eq "" "$(overlap "$out")" "ranks share CPUs"
-    awk '{print $2}' <<<"$out" | while read -r c; do
-      for x in $(expand_cpus "$c"); do [ "$x" -lt 128 ] || fail "hyperthread $x bound"; done; done
-  fi
+  assert_unbound 4
+  local out; out=$(bind_one cpu_bind cray-mpich 0 4 2>&1)
+  assert_contains "$out" "4 ranks x 64 threads need 256 cores, but 128 are available"
 }
 test_f2_single_socket () {
   use_fixture derecho-gpu; export OMP_NUM_THREADS=2
@@ -37,23 +47,20 @@ test_f3_shared_contiguous_with_hyperthreads () {
   export FAKE_PHYSCPUBIND="8 9 10 11 12 13 14 15 136 137 138 139 140 141 142 143"
   assert_eq "8-9 10-11 12-13 14-15" "$(bind_all cpu_bind cray-mpich 4 | awk '{print $2}' | paste -sd' ')"
 }
-xfail test_f3_shared_noncontiguous "C3: written as first-last, '0-65' covers CPUs outside the cpuset"
 test_f3_shared_noncontiguous () {
   use_fixture derecho-cpu; export OMP_NUM_THREADS=4 FAKE_PHYSCPUBIND="0 1 64 65"
   local c; c=$(bind_all cpu_bind cray-mpich 1 | awk '{print $2}')
   assert_eq "0 1 64 65" "$(expand_cpus "$c")"
 }
-xfail test_f4_cores_not_divisible_by_threads "C2: range '4-' is rejected by numactl"
 test_f4_cores_not_divisible_by_threads () {
+  # 6 cores, 4 threads: one rank fits (cores 4 and 5 stay idle), two do not
   use_fixture derecho-cpu; export OMP_NUM_THREADS=4 FAKE_PHYSCPUBIND="0 1 2 3 4 5"
-  local out; out=$(bind_one cpu_bind cray-mpich 1 2 2>&1)
-  assert_not_contains "$out" "invalid CPU specification"
+  assert_contains "$(bind_one cpu_bind cray-mpich 0 1 2>/dev/null)" "cpus=0-3 "
+  assert_unbound 2
 }
-xfail test_f5_oversubscribed_shared "C1: more ranks than core groups gives an empty range"
 test_f5_oversubscribed_shared () {
-  use_fixture derecho-cpu; export FAKE_PHYSCPUBIND="0 1 2 3" FAKE_BIND_LOG=$TW/binds
-  bind_all cpu_bind cray-mpich 6 >/dev/null
-  if grep -q 'cpus=$' "$TW/binds"; then fail "a rank was bound to an empty CPU list"; fi
+  use_fixture derecho-cpu; export FAKE_PHYSCPUBIND="0 1 2 3"
+  assert_unbound 6
 }
 test_f6_omp_defaults () {
   use_fixture derecho-cpu
@@ -62,12 +69,13 @@ test_f6_omp_defaults () {
   out=$(OMP_PLACES=cores OMP_PROC_BIND=spread bind_one cpu_bind cray-mpich 0 1)
   assert_contains "$out" "places=cores bind=spread" "user OMP settings kept"
 }
-xfail test_f6_omp_num_threads_zero "C5: seq with step 0 gives an empty binding"
 test_f6_omp_num_threads_zero () {
   use_fixture derecho-cpu; export OMP_NUM_THREADS=0
   bind_all cpu_bind cray-mpich 2 >/dev/null || fail "a rank failed"
+  local out; out=$(bind_one cpu_bind cray-mpich 0 2 2>&1)
+  assert_contains "$out" "OMP_NUM_THREADS=0 is not a positive whole number; binding 1 core per rank"
+  assert_contains "$out" "cpus=0 "
 }
-xfail test_f6_omp_num_threads_list "C5: a nested list such as 4,2 breaks seq"
 test_f6_omp_num_threads_list () {
   use_fixture derecho-cpu; export OMP_NUM_THREADS=4,2
   local out; out=$(bind_all cpu_bind cray-mpich 2) || fail "a rank failed"
@@ -79,7 +87,6 @@ test_f8_rank_variables_per_family () {
   assert_eq "$want" "$(bind_all cpu_bind openmpi 4)" "openmpi"
   assert_eq "$want" "$(bind_all cpu_bind intel-mpi 4)" "intel-mpi"
 }
-xfail test_f9_unset_enable_logs_is_quiet "C7: unquoted test prints 'unary operator expected'"
 test_f9_unset_enable_logs_is_quiet () {
   use_fixture derecho-cpu; unset enable_logs
   local err; err=$(bind_one cpu_bind cray-mpich 0 1 2>&1 >/dev/null)
@@ -92,10 +99,37 @@ test_f10_report_matches_binding () {
     assert_eq "rank: $r, cores: $(cpus_of "$out" $r)" "$(cat "$tmp_logdir/rankinfo.$r")" "rank $r"
   done
 }
-xfail test_f6_omp_num_threads_zero_shared_hangs "C5: shared-node loop steps by 0 and never ends"
 test_f6_omp_num_threads_zero_shared_hangs () {
   use_fixture derecho-cpu; export OMP_NUM_THREADS=0 FAKE_PHYSCPUBIND="0 1 2 3"
   ( set_rank cray-mpich 0 0 1; timeout 5 "$ROOT/cpu_bind" "$TESTS/fakes/report" ) >/dev/null 2>&1
   local st=$?
   [ $st -ne 124 ] || fail "cpu_bind did not finish in 5 s"
+}
+test_f11_socket_share_too_big_packs_contiguously () {
+  # C8: 3 ranks x 40 threads fit on 128 cores, but 2 ranks x 40 do not fit on a 64-core
+  # socket. The ranks are packed across the node instead of overlapping.
+  use_fixture derecho-cpu; export OMP_NUM_THREADS=40
+  local out; out=$(bind_all cpu_bind cray-mpich 3)
+  assert_eq "0-39 40-79 80-119" "$(awk '{print $2}' <<<"$out" | paste -sd' ')"
+}
+test_f12_topology_from_lscpu_not_numbering () {
+  # C7: hyperthread siblings numbered next to each other (core c = CPUs 2c, 2c+1);
+  # the old code assumed physical cores were 0..N-1 and bound CPU 1, a sibling of 0
+  mkdir -p "$TW/hw"; cp "$TESTS/fixtures/interleaved/"{lscpu.out,numactl_H.out} "$TW/hw/"
+  { echo "# CPU,Core,Socket,Node"
+    for c in 0 1 2 3; do echo "$((2*c)),$c,0,0"; echo "$((2*c+1)),$c,0,0"; done; } > "$TW/hw/lscpu_p.out"
+  export FAKE_HW=$TW/hw FAKE_PHYSCPUBIND="0 1 2 3 4 5 6 7"
+  assert_eq "0 2 4 6" "$(bind_all cpu_bind cray-mpich 4 | awk '{print $2}' | paste -sd' ')"
+}
+test_f13_report_says_unbound () {
+  use_fixture derecho-cpu; export enable_logs=1 tmp_logdir=$TW/logs FAKE_PHYSCPUBIND="0 1"; mkdir -p "$tmp_logdir"
+  bind_one cpu_bind cray-mpich 2 3 >/dev/null 2>&1
+  assert_eq "rank: 2, cores: unbound (oversubscribed)" "$(cat "$tmp_logdir/rankinfo.2")"
+}
+test_f14_partial_node_note_on_stderr () {
+  use_fixture casper-htc
+  local out; out=$(bind_one cpu_bind cray-mpich 0 2 2>/dev/null)
+  assert_not_contains "$out" "partial node"
+  assert_contains "$out" "cpus=28 "
+  assert_contains "$(bind_one cpu_bind cray-mpich 0 2 2>&1 >/dev/null)" "using 8 of the 64 cores"
 }
