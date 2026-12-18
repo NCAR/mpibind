@@ -1,0 +1,28 @@
+#!/bin/bash -l
+# Hardware check of mpibind on part of a Casper V100 node (2 of its 4 GPUs),
+# where the device cgroup renumbers the GPUs the job can see.
+# Submit from the repository root:  qsub -A <project> -q casper@casper-pbs tests/hw/casper-gpu-shared.pbs
+# The job ends with an mpibind run whose program exits 3 (Exit_status=3).
+#PBS -N mpibind-hw-gpushared
+#PBS -q casper
+#PBS -l select=1:ncpus=4:mpiprocs=2:ngpus=2:gpu_type=v100_4way:mem=20gb
+#PBS -l walltime=00:20:00
+#PBS -j oe
+#PBS -k eod
+
+module --force purge
+module load ncarenv/25.10 gcc openmpi cuda
+source "$PBS_O_WORKDIR/tests/hw/lib.sh"
+header
+mpicc -O1 -fopenmp -DUSE_CUDA -I"$CUDA_HOME/include" -o xthi "$HW/xthi.c" -L"$CUDA_HOME/lib64" -lcudart || { echo "FAIL build"; exit 1; }
+nvidia-smi --query-gpu=index,pci.bus_id,compute_mode --format=csv,noheader | sed 's/^/   /'
+
+S=1:ncpus=4:ngpus=2:gpu_type=v100_4way
+run_case gpushared-readme "$PBS_SELECT" ./xthi --env CUDA_DEVICE_ORDER=PCI_BUS_ID --env UCX_TLS=dc_x,self,sm,cuda
+run_case gpushared-4-ranks $S:mpiprocs=4 ./xthi --warn "4 ranks share 2 GPUs"
+run_case gpushared-2x2-threads $S:mpiprocs=2:ompthreads=2 ./xthi
+status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
+time_case gpushared-2-ranks "$PBS_SELECT" mpiexec -np 2 --map-by ppr:2:node --bind-to none --oversubscribe
+
+summary
+"$MPIBIND" ./xthi 3 > final.out 2> final.err

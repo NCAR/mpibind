@@ -1,0 +1,45 @@
+#!/bin/bash -l
+# Hardware check of mpibind on 2 Derecho GPU nodes (cray-mpich, CUDA).
+# Submit from the repository root:  qsub -A <project> tests/hw/derecho-gpu.pbs
+# The job ends with an mpibind run whose program exits 3 (Exit_status=3).
+#PBS -N mpibind-hw-gpu
+#PBS -q develop
+#PBS -l select=2:ncpus=64:mpiprocs=4:ngpus=4
+#PBS -l walltime=00:25:00
+#PBS -j oe
+#PBS -k eod
+
+module --force purge
+module load ncarenv/24.12 craype nvhpc ncarcompilers cray-mpich cuda
+source "$PBS_O_WORKDIR/tests/hw/lib.sh"
+header
+cc -O1 -mp -DUSE_CUDA -o xthi "$HW/xthi.c" -lcudart || { echo "FAIL build"; exit 1; }
+nvidia-smi --query-gpu=index,pci.bus_id,compute_mode --format=csv,noheader | sed 's/^/   /'
+
+N=2:ncpus=64
+GPU_ENV=(--env MPICH_GPU_SUPPORT_ENABLED=1 --env MPICH_OFI_NIC_POLICY=GPU --env CUDA_DEVICE_ORDER=PCI_BUS_ID)
+run_case gpu-readme "$PBS_SELECT" ./xthi "${GPU_ENV[@]}"
+run_case gpu-1-per-node   $N:mpiprocs=1:ngpus=4 ./xthi
+run_case gpu-4x16-threads $N:mpiprocs=4:ompthreads=16:ngpus=4 ./xthi --env OMP_NUM_THREADS=16
+run_case gpu-8-per-node   $N:mpiprocs=8:ngpus=4 ./xthi --warn "time-slice each GPU"
+run_case gpu-oversubscribed $N:mpiprocs=80:ngpus=4 ./xthi --unbound --warn "ranks are not bound to CPUs"
+
+# with MPS running, on the first node only: a daemon started through mpiexec
+# does not outlive the mpiexec step
+export CUDA_MPS_LOG_DIRECTORY=$RUN/mps-log
+mkdir -p "$CUDA_MPS_LOG_DIRECTORY"
+if nvidia-cuda-mps-control -d; then
+  sleep 2
+  run_case gpu-16-ranks-mps 1:ncpus=64:mpiprocs=16:ngpus=4 ./xthi --warn "share each GPU through MPS"
+  echo "   MPS servers used: $(echo get_server_list | nvidia-cuda-mps-control | tr '\n' ' ')"
+  echo quit | nvidia-cuda-mps-control
+else
+  result gpu-16-ranks-mps 0 "could not start the MPS daemon"
+fi
+
+status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
+time_case gpu-4-per-node  $N:mpiprocs=4:ngpus=4  mpiexec -n 8 -ppn 4 --cpu-bind none
+time_case gpu-64-per-node $N:mpiprocs=64:ngpus=4 mpiexec -n 128 -ppn 64 --cpu-bind none
+
+summary
+"$MPIBIND" ./xthi 3 > final.out 2> final.err
