@@ -1,0 +1,28 @@
+#!/bin/bash -l
+# Hardware check of mpibind on a Casper MI300A node (Open MPI, ROCm).
+# Submit from the repository root:  qsub -A <project> -q casper@casper-pbs tests/hw/casper-mi300a.pbs
+# The job ends with an mpibind run whose program exits 3 (Exit_status=3).
+#PBS -N mpibind-hw-mi300a
+#PBS -q casper
+#PBS -l select=1:ncpus=192:mpiprocs=4:ngpus=4:gpu_type=mi300a:mem=480gb
+#PBS -l walltime=00:20:00
+#PBS -j oe
+#PBS -k eod
+
+module --force purge
+module load ncarenv/25.10-rocm gcc openmpi rocm
+source "$PBS_O_WORKDIR/tests/hw/lib.sh"
+header
+mpicc -O1 -fopenmp -D__HIP_PLATFORM_AMD__ -DUSE_HIP -I"$NCAR_ROOT_ROCM_CORE/include" -o xthi "$HW/xthi.c" \
+  -L"$NCAR_ROOT_ROCM_CORE/lib" -Wl,-rpath,"$NCAR_ROOT_ROCM_CORE/lib" -lamdhip64 || { echo "FAIL build"; exit 1; }
+
+S=1:ncpus=192:ngpus=4:gpu_type=mi300a
+run_case mi300a-readme "$PBS_SELECT" ./xthi --env UCX_TLS=dc_x,self,sm,rocm --env CUDA_VISIBLE_DEVICES=unset
+run_case mi300a-1-rank $S:mpiprocs=1 ./xthi
+run_case mi300a-4x24-threads $S:mpiprocs=4:ompthreads=24 ./xthi
+run_case mi300a-8-ranks $S:mpiprocs=8 ./xthi --warn "AMD GPUs time-slice"
+status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
+time_case mi300a-4-ranks "$PBS_SELECT" mpiexec -np 4 --map-by ppr:4:node --bind-to none --oversubscribe
+
+summary
+"$MPIBIND" ./xthi 3 > final.out 2> final.err

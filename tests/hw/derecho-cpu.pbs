@@ -1,0 +1,45 @@
+#!/bin/bash -l
+# Hardware check of mpibind on 2 Derecho CPU nodes (cray-mpich, then Open MPI).
+# Submit from the repository root:  qsub -A <project> tests/hw/derecho-cpu.pbs
+# The job's exit status is that of its last command, an mpibind run whose
+# program exits 3: PBS must record Exit_status=3.
+#PBS -N mpibind-hw-cpu
+#PBS -q develop
+#PBS -l select=2:ncpus=128:mpiprocs=2:ompthreads=4
+#PBS -l walltime=00:20:00
+#PBS -j oe
+#PBS -k eod
+
+module --force purge
+module load ncarenv/24.12 craype intel ncarcompilers cray-mpich
+source "$PBS_O_WORKDIR/tests/hw/lib.sh"
+header
+cc -O1 -fopenmp -o xthi "$HW/xthi.c" || { echo "FAIL build"; exit 1; }
+
+N=2:ncpus=128
+run_case cpu-readme "$PBS_SELECT" ./xthi --env OMP_NUM_THREADS=4 --env OMP_PLACES=threads --env OMP_PROC_BIND=close
+run_case cpu-full   $N:mpiprocs=128:ompthreads=1 ./xthi
+run_case cpu-3x40   $N:mpiprocs=3:ompthreads=40 ./xthi
+run_case cpu-5x1    $N:mpiprocs=5:ompthreads=1 ./xthi
+run_case cpu-64x2   $N:mpiprocs=64:ompthreads=2 ./xthi
+run_case cpu-oversubscribed $N:mpiprocs=200:ompthreads=1 ./xthi --unbound --warn "ranks are not bound to CPUs"
+run_case cpu-mpmd "1:ncpus=128:mpiprocs=4:ompthreads=2+1:ncpus=128:mpiprocs=8:ompthreads=1" ./xthi
+status_case status-app-exit-3   3 "$PBS_SELECT" ./xthi 3
+status_case status-bad-option   2 "$PBS_SELECT" --bogus -- ./xthi
+status_case status-no-program   2 "$PBS_SELECT"
+status_case status-too-many-ranks 1 $N:mpiprocs=255 ./xthi
+time_case cpu-128-per-node $N:mpiprocs=128 mpiexec -n 256 -ppn 128 --cpu-bind none
+
+# Open MPI on the same nodes (also checks that remote ranks get mpibind's
+# variables: plan finding M9)
+module swap cray-mpich openmpi
+echo "   modules: $(module -t list 2>&1 | tr '\n' ' ')"
+mpicc -O1 -fopenmp -o xthi-ompi "$HW/xthi.c" || { echo "FAIL build (openmpi)"; exit 1; }
+run_case ompi-readme "$PBS_SELECT" ./xthi-ompi --env OMP_NUM_THREADS=4
+run_case ompi-full   $N:mpiprocs=128:ompthreads=1 ./xthi-ompi
+status_case ompi-status-app-exit-3 3 "$PBS_SELECT" ./xthi-ompi 3
+module swap openmpi cray-mpich
+
+summary
+# last command: the job must end with status 3
+"$MPIBIND" ./xthi 3 > final.out 2> final.err

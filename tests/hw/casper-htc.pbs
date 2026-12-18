@@ -1,0 +1,29 @@
+#!/bin/bash -l
+# Hardware check of mpibind with Open MPI on 2 Casper HTC nodes, which also
+# shows whether remote ranks get mpibind's variables (plan finding M9).
+# Submit from the repository root:  qsub -A <project> -q casper@casper-pbs tests/hw/casper-htc.pbs
+# The job ends with an mpibind run whose program exits 3 (Exit_status=3).
+#PBS -N mpibind-hw-htc
+#PBS -q casper
+#PBS -l select=2:ncpus=8:mpiprocs=4:ompthreads=2:mem=16gb
+#PBS -l place=scatter
+#PBS -l walltime=00:20:00
+#PBS -j oe
+#PBS -k eod
+
+module --force purge
+module load ncarenv/25.10 gcc openmpi
+source "$PBS_O_WORKDIR/tests/hw/lib.sh"
+header
+mpicc -O1 -fopenmp -o xthi "$HW/xthi.c" || { echo "FAIL build"; exit 1; }
+sort -u "$PBS_NODEFILE" | sed 's/^/   node: /'
+
+N=2:ncpus=8
+run_case htc-readme "$PBS_SELECT" ./xthi --env OMP_NUM_THREADS=2
+run_case htc-8x1    $N:mpiprocs=8:ompthreads=1 ./xthi
+run_case htc-oversubscribed $N:mpiprocs=12:ompthreads=1 ./xthi --unbound --warn "ranks are not bound to CPUs"
+status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
+time_case htc-4-per-node "$PBS_SELECT" mpiexec -np 8 --map-by ppr:4:node --bind-to none --oversubscribe
+
+summary
+"$MPIBIND" ./xthi 3 > final.out 2> final.err
