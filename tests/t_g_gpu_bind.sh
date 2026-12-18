@@ -162,9 +162,15 @@ test_g19_sharing_message_follows_compute_mode_and_mps () {
   assert_contains "$err" "time-slice each GPU (compute mode Default)" "Default mode"
   err=$(FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
   assert_contains "$err" "GPUs 0, 1, 2, 3 are in Exclusive_Process mode and the MPS daemon is not running" "exclusive"
-  mkdir -p "$TW/mps"; mkfifo "$TW/mps/control"
-  err=$(CUDA_MPS_PIPE_DIRECTORY=$TW/mps FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
-  assert_contains "$err" "the MPS daemon is running, so they share each GPU through MPS" "MPS"
+  # the MPS control daemon listens on a Unix socket "control" (seen on Derecho,
+  # CUDA 12); old releases used a FIFO
+  mkdir -p "$TW/mps" "$TW/mps-fifo"; mkfifo "$TW/mps-fifo/control"
+  (cd "$TW/mps" && /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("control")') \
+    || fail "cannot create a Unix socket"
+  for d in mps mps-fifo; do
+    err=$(CUDA_MPS_PIPE_DIRECTORY=$TW/$d FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
+    assert_contains "$err" "the MPS daemon is running, so they share each GPU through MPS" "MPS ($d)"
+  done
   assert_eq "" "$(FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" "one rank per GPU"
   assert_contains "$(FAKE_COMPUTE_MODE=Prohibited bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" \
     "GPU 0 is in Prohibited compute mode, so no rank can use it"

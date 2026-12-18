@@ -26,9 +26,12 @@ run_case gpu-oversubscribed $N:mpiprocs=80:ngpus=4 ./xthi --unbound --warn "rank
 
 # with MPS running, on the first node only: a daemon started through mpiexec
 # does not outlive the mpiexec step
+export CUDA_MPS_LOG_DIRECTORY=$RUN/mps-log
+mkdir -p "$CUDA_MPS_LOG_DIRECTORY"
 if nvidia-cuda-mps-control -d; then
   sleep 2
   run_case gpu-16-ranks-mps 1:ncpus=64:mpiprocs=16:ngpus=4 ./xthi --warn "share each GPU through MPS"
+  echo "   MPS servers used: $(echo get_server_list | nvidia-cuda-mps-control | tr '\n' ' ')"
   echo quit | nvidia-cuda-mps-control
 else
   result gpu-16-ranks-mps 0 "could not start the MPS daemon"

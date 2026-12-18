@@ -188,9 +188,10 @@ if [ "$lrank" -eq 0 ] && [ "$lsize" -gt "$ngpus" ]; then
   for ((g = 0; g < ngpus && g < lsize; g++)); do
     [ "${gpu_mode[g]}" = "Exclusive_Process" ] && excl+="${excl:+, }${gpus[g]}"
   done
+  mps_control=${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control   # a socket (a FIFO in old releases)
   if [ "$vendor" = amd ]; then
     warn "$share; AMD GPUs time-slice between processes"
-  elif [ -p "${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control" ]; then
+  elif [ -S "$mps_control" ] || [ -p "$mps_control" ]; then
     warn "$share; the MPS daemon is running, so they share each GPU through MPS"
   elif [ -n "$excl" ]; then
     if [[ "$excl" == *,* ]]; then excl="GPUs $excl are"; else excl="GPU $excl is"; fi
