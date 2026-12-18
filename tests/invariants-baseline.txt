@@ -1,5 +1,3 @@
-cpu_bind casper-a100 3x40: H2 ranks share cpus
-cpu_bind derecho-cpu 3x40: H2 ranks share cpus
 gpu_bind interleaved 16x1: H2 ranks share cpus
 gpu_bind interleaved 3x1: H2 ranks share cpus
 gpu_bind interleaved 4x1: H2 ranks share cpus

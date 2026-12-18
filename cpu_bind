@@ -1,101 +1,125 @@
 #!/bin/bash
+# cpu_bind: bind one MPI rank to its share of the node's cores, then exec the
+# program. mpibind runs this for every rank; it is not meant to be run directly.
+#
+# Binding (one core per OpenMP thread, using one hardware thread per core):
+#  - exclusive node: ranks are split evenly between the sockets, packed from the
+#    start of each socket. If a socket's share does not fit on it, ranks are
+#    packed contiguously across the node instead.
+#  - shared node: ranks are packed contiguously over the cores PBS allocated.
+#  - oversubscribed (ranks x threads > cores): ranks are left unbound, and
+#    OMP_PLACES/OMP_PROC_BIND are not set, so the OS schedules them freely.
+#    Stacking several ranks on the same cores performs worse.
+# Any case other than a plain binding prints a warning from the first rank on
+# each node that says what was done.
 
-# tmp_logdir should be set int the mpibind calling script
-if [ $enable_logs -eq 1 ]; then
-  if [ -z "$tmp_logdir" ]; then
-    echo "ERROR: tmp_logdir is undefined, it should be set by mpibind!"
-    echo "($0 is not intended to be called directly)"
-    exit 1
-  fi
+warn () {
+  echo "mpibind: warning: $(hostname): $*" >&2
+}
+
+# tmp_logdir should be set in the mpibind calling script
+enable_logs=${enable_logs:-0}
+if [ "$enable_logs" -eq 1 ] && [ -z "$tmp_logdir" ]; then
+  echo "mpibind: error: tmp_logdir is undefined, it should be set by mpibind" >&2
+  echo "($0 is not intended to be called directly)" >&2
+  exit 1
 fi
 
 # get rank info depending on the MPI library being used
-if [ $LMOD_FAMILY_MPI == "cray-mpich" ]; then
-  grank=$PMI_RANK
-  lrank=$PMI_LOCAL_RANK
-  lsize=$PMI_LOCAL_SIZE
-elif [ $LMOD_FAMILY_MPI == "openmpi" ]; then
-  grank=$OMPI_COMM_WORLD_RANK
-  lrank=$OMPI_COMM_WORLD_LOCAL_RANK
-  lsize=$OMPI_COMM_WORLD_LOCAL_SIZE
-elif [ $LMOD_FAMILY_MPI == "intel-mpi" ]; then
-  grank=$PMI_RANK
-  lrank=$MPI_LOCALRANKID
-  lsize=$MPI_LOCALNRANKS
-else
-  >&2 echo "Error: mpibind requires either cray-mpich or intel-mpi for binding CPU applications"
-  exit 2
-fi
+case "$LMOD_FAMILY_MPI" in
+  cray-mpich)
+    grank=$PMI_RANK; lrank=$PMI_LOCAL_RANK; lsize=$PMI_LOCAL_SIZE ;;
+  openmpi)
+    grank=$OMPI_COMM_WORLD_RANK; lrank=$OMPI_COMM_WORLD_LOCAL_RANK; lsize=$OMPI_COMM_WORLD_LOCAL_SIZE ;;
+  intel-mpi)
+    grank=$PMI_RANK; lrank=$MPI_LOCALRANKID; lsize=$MPI_LOCALNRANKS ;;
+  *)
+    echo "mpibind: error: cpu_bind supports cray-mpich, openmpi and intel-mpi, not '$LMOD_FAMILY_MPI'" >&2
+    exit 2 ;;
+esac
 
-# set OMP environment variables if not set
+# threads per rank: the first level of OMP_NUM_THREADS (e.g. 4 in "4,2")
 if [[ -z "$OMP_NUM_THREADS" ]]; then
   export OMP_NUM_THREADS=1
 fi
-if [[ -z "$OMP_PLACES" ]]; then
-   export OMP_PLACES=threads
+nthds=${OMP_NUM_THREADS%%,*}
+if [[ ! "$nthds" =~ ^[0-9]+$ ]] || [ $((10#$nthds)) -lt 1 ]; then
+  [ "$lrank" -eq 0 ] && warn "OMP_NUM_THREADS=$OMP_NUM_THREADS is not a positive whole number; binding 1 core per rank"
+  nthds=1
 fi
-if [[ -z "$OMP_PROC_BIND" ]]; then
-   export OMP_PROC_BIND=close
-fi
-nthds=$OMP_NUM_THREADS
+nthds=$((10#$nthds))
 
-# support two different binding scenarios
-# 1. Exclusive use of the nodes - split ranks between sockets
-# 2. Shared use of the nodes - bind using only cores allocated by PBS
+# Cores the job may use, in socket order: one line "socket cpu" per physical
+# core in the cpuset, where cpu is that core's lowest CPU in the cpuset
+# (hyperthread siblings are not used). Also counts the node's physical cores.
+cpuset=$(numactl -s | sed -n 's/^physcpubind: *//p')
+topology=$(LC_ALL=C lscpu -p=CPU,CORE,SOCKET,NODE | awk -F, -v set="$cpuset" '
+  BEGIN { n = split(set, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
+  /^#/  { next }
+  { key = $3 ":" $2
+    if (!(key in seen)) { seen[key] = 1; total++ }
+    if (($1 in ok) && (!(key in cpu) || $1 + 0 < cpu[key])) { cpu[key] = $1 + 0; sock[key] = $3 + 0 } }
+  END { print "total", total + 0; for (k in cpu) print sock[k], cpu[k] }')
+hardware_npcores=$(awk '$1 == "total" {print $2}' <<< "$topology")
+core_sock=(); core_cpu=()
+while read -r s c; do
+  core_sock+=("$s"); core_cpu+=("$c")
+done < <(awk '$1 != "total"' <<< "$topology" | sort -k1,1n -k2,2n)
+navail=${#core_cpu[@]}
+need=$((lsize * nthds))
 
-# get a hardware view of the node
-nsock=$(lscpu | grep Socket | awk '{print $2}')
-cpsock=$(lscpu | grep "per sock" | awk '{print $4}')
-hardware_npcores=$((nsock*cpsock))                    # total number of physical cores in the node (ignoring hyperthreads)
-# get the numactl view of the node
-nctl_corelist=($(numactl -s | grep physcpubind | egrep -o "[0-9]+"))                                  # array of logical cores from numactl
-nctl_pcorelist=($(echo "${nctl_corelist[@]}" | awk 'BEGIN{ RS=" " } $0 < max' max=$hardware_npcores)) # array of physical cores from numactl
-nctl_npcores=${#nctl_pcorelist[@]}                                                                   # number of physical cores from numactl
-# check if the number of physical cores from numactl is consistent with the hardware view
-if [ $nctl_npcores -lt $hardware_npcores ]; then
-  # bind for shared node usage
-  # have rank 0 print a warning message about the shared node assumption
-  if [ $grank -eq 0 ]; then
-    echo "Binding for partial node usage using $nctl_npcores of the $hardware_npcores available CPUs. Affinity may not be optimal."
-  fi
-  ranges=()
-  for ((i=0; i<$nctl_npcores; i+=$nthds)); do
-    rng="${nctl_pcorelist[i]}-${nctl_pcorelist[i+nthds-1]}"
-    ranges+=("$rng")
+# compress a list of CPU ids into numactl/cpuset form, e.g. "0-3,64,66-67"
+cpu_list () {
+  local out="" first="" prev="" c
+  for c in $(printf '%s\n' "$@" | sort -n); do
+    if [ -n "$prev" ] && [ "$c" -eq $((prev + 1)) ]; then
+      prev=$c; continue
+    fi
+    [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
+    first=$c; prev=$c
   done
-  
-elif [ $nctl_npcores -eq $hardware_npcores ]; then
-  # bind for exclusive node usage
-  # single socket case
-  if [ $nsock -eq 1 ]; then
-    rank_per_sock=$((lsize + (lsize%nsock)))
-    thrd_per_sock=$((rank_per_sock*nthds))
-    s0ranges=()
-    for i in $(seq 0 $nthds $((thrd_per_sock - 1))); do
-      s0ranges+=("$i-$((i+nthds-1))")
-    done
-    ranges=("${s0ranges[@]}")
-  # dual socket case
-  elif [ $nsock -eq 2 ]; then
-    rank_per_sock=$((lsize/nsock + (lsize%nsock)))
-    thrd_per_sock=$((rank_per_sock*nthds))
-    s0ranges=()
-    s1ranges=()
-    for i in $(seq 0 $nthds $((thrd_per_sock - 1))); do
-      s0ranges+=("$i-$((i+nthds-1))")
-      s1ranges+=("$((i+cpsock))-$((i+cpsock+nthds-1))")
-    done
-    ranges=("${s0ranges[@]}" "${s1ranges[@]}")
-  else
-    >&2 echo "Error: Unsupported number of sockets: $nsock"
-    exit 3
-  fi
+  [ -n "$first" ] && out+="${out:+,}$first$([ "$prev" -ne "$first" ] && echo "-$prev")"
+  echo "$out"
+}
+
+bind=""     # this rank's CPUs; empty means unbound
+if [ "$navail" -eq 0 ] || [ "$need" -gt "$navail" ]; then
+  # oversubscribed: leave every rank unbound
+  [ "$lrank" -eq 0 ] && warn "$lsize ranks x $nthds threads need $need cores, but $navail are available;" \
+    "ranks are not bound to CPUs and OMP_PLACES/OMP_PROC_BIND are not set by mpibind, so the OS schedules them freely"
 else
-  >&2 echo "Error: Inconsistent number of physical cores from numactl and hardware view"
-  exit 4
+  if [[ -z "$OMP_PLACES" ]]; then
+    export OMP_PLACES=threads
+  fi
+  if [[ -z "$OMP_PROC_BIND" ]]; then
+    export OMP_PROC_BIND=close
+  fi
+  first=$((lrank * nthds))   # default: contiguous packing over the available cores
+  if [ "$navail" -lt "$hardware_npcores" ]; then
+    # shared node: have rank 0 note that only part of the node is in use
+    [ "$grank" -eq 0 ] && echo "mpibind: binding for partial node usage using $navail of the $hardware_npcores cores. Affinity may not be optimal." >&2
+  else
+    # exclusive node: split ranks between sockets if each socket's share fits
+    sockets=($(printf '%s\n' "${core_sock[@]}" | sort -nu))
+    nsock=${#sockets[@]}
+    rank_per_sock=$(( (lsize + nsock - 1) / nsock ))
+    min_per_sock=$(printf '%s\n' "${core_sock[@]}" | sort -n | uniq -c | awk 'NR == 1 || $1 < m {m = $1} END {print m}')
+    if [ $((rank_per_sock * nthds)) -le "$min_per_sock" ]; then
+      s=$((lrank / rank_per_sock))
+      start=0
+      for ((i = 0; i < navail; i++)); do
+        [ "${core_sock[i]}" -eq "${sockets[s]}" ] && { start=$i; break; }
+      done
+      first=$((start + (lrank % rank_per_sock) * nthds))
+    fi
+  fi
+  bind=$(cpu_list "${core_cpu[@]:first:nthds}")
 fi
 
-if [ $enable_logs -eq 1 ]; then
-  echo "rank: $grank, cores: ${ranges[lrank]}" > $tmp_logdir/rankinfo.$grank
+if [ "$enable_logs" -eq 1 ]; then
+  echo "rank: $grank, cores: ${bind:-unbound (oversubscribed)}" > "$tmp_logdir/rankinfo.$grank"
 fi
-exec numactl -C "${ranges[lrank]}" "$@"
+if [ -n "$bind" ]; then
+  exec numactl -C "$bind" "$@"
+fi
+exec "$@"

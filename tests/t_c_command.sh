@@ -108,3 +108,17 @@ test_c9_chunks_split_without_awk () {
   assert_not_contains "$OUT" "awk called"
   assert_eq "1 2 3 " "$(sed "s/\[-n\]\[\([0-9]*\)\]/\1 /g; s/\[[^]]*\]//g" <<<"$ARGV")"
 }
+test_c10_slingshot_rank_limit () {
+  # decided 2026-12-17: Slingshot-11 has NIC resources for at most 254 ranks per node
+  mpibind_run "1:ncpus=128:mpiprocs=254" cray-mpich 254 ./app
+  assert_status 0 "$STATUS" "254 ranks"
+  mpibind_run "1:ncpus=128:mpiprocs=255" cray-mpich 255 ./app
+  assert_status 1 "$STATUS" "255 ranks"
+  assert_eq "<mpiexec not run>" "$ARGV"
+  assert_contains "$OUT" "254 ranks per node that Derecho's Slingshot-11 network supports"
+  mpibind_run "1:ncpus=4:mpiprocs=2+1:ncpus=128:mpiprocs=256" cray-mpich 258 ./app
+  assert_status 1 "$STATUS" "MPMD chunk"
+  # Casper is not on Slingshot
+  FAKE_HOST=casper44 mpibind_run "1:ncpus=128:mpiprocs=256" openmpi 256 ./app
+  assert_status 0 "$STATUS" "Casper"
+}
