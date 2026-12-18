@@ -65,10 +65,15 @@ def main(argv):
     gpu_load = defaultdict(Counter)
     for r, kv in sorted(ranks.items()):
         rr = rep.get(r)
-        mask = expand(kv["mask"])
-        per_host[kv["host"]].append((r, mask))
+        # The rank's affinity is the union of its threads' masks: OpenMP runtimes
+        # such as libgomp bind the initial thread to its place at startup, so the
+        # process mask xthi reads in main() can be just that thread's CPU.
         threads = [expand(t) for t in kv["threads"].split(";")]
         nthreads = len(threads)
+        mask = sorted(set(sum(threads, [])))
+        if not set(expand(kv["mask"])) <= set(mask):
+            errs.append(f"rank {r}: initial thread mask {kv['mask']} is outside its threads' CPUs")
+        per_host[kv["host"]].append((r, mask))
         for var, val in envs:
             if kv.get("env:" + var) != val:
                 errs.append(f"rank {r}: {var}={kv.get('env:' + var)}, expected {val}")
@@ -81,11 +86,11 @@ def main(argv):
                 errs.append(f"rank {r}: unbound but OMP_PLACES/OMP_PROC_BIND are set")
         else:
             if expand(rr["cores"]) != mask:
-                errs.append(f"rank {r} on {kv['host']}: report {rr['cores']} but affinity {kv['mask']}")
+                errs.append(f"rank {r} on {kv['host']}: report {rr['cores']} but threads run on {mask}")
             if len(mask) != nthreads:
                 errs.append(f"rank {r}: {len(mask)} CPUs for {nthreads} threads")
-            if any(len(t) != 1 for t in threads) or sorted(sum(threads, [])) != mask:
-                errs.append(f"rank {r}: thread masks {kv['threads']} are not one CPU each over {kv['mask']}")
+            if any(len(t) != 1 for t in threads) or len(sum(threads, [])) != len(mask):
+                errs.append(f"rank {r}: thread masks {kv['threads']} are not one distinct CPU each")
         if rr["kind"]:
             if kv["ngpus"] != "1":
                 errs.append(f"rank {r}: sees {kv['ngpus']} GPUs")

@@ -6,7 +6,8 @@
  * One line per rank:
  *   XTHI rank=R host=H mask=CPUS threads=T0;T1;.. cpu_numa=N,.. ngpus=G
  *        gpu_pci=P gpu_uuid=U gpu_numa=N gpu_mpi=ok|fail|skip env:VAR=VAL ...
- * mask is the process affinity, threads the affinity of each OpenMP thread.
+ * mask is the initial thread's affinity in main() (an OpenMP runtime may already have
+ * narrowed it to the first place), threads the affinity of each OpenMP thread.
  * Build with -DUSE_CUDA or -DUSE_HIP for GPU jobs; gpu_mpi is then an
  * MPI_Allreduce on a device buffer (GPU-aware MPI). */
 #define _GNU_SOURCE

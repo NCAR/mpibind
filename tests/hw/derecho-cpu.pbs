@@ -5,7 +5,7 @@
 # program exits 3: PBS must record Exit_status=3.
 #PBS -N mpibind-hw-cpu
 #PBS -q develop
-#PBS -l select=2:ncpus=128:mpiprocs=2:ompthreads=4
+#PBS -l select=2:ncpus=128:mpiprocs=2:ompthreads=4:mem=235GB
 #PBS -l walltime=00:20:00
 #PBS -j oe
 #PBS -k eod

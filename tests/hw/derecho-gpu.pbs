@@ -24,11 +24,15 @@ run_case gpu-4x16-threads $N:mpiprocs=4:ompthreads=16:ngpus=4 ./xthi --env OMP_N
 run_case gpu-8-per-node   $N:mpiprocs=8:ngpus=4 ./xthi --warn "time-slice each GPU"
 run_case gpu-oversubscribed $N:mpiprocs=80:ngpus=4 ./xthi --unbound --warn "ranks are not bound to CPUs"
 
-# with MPS running on both nodes
-mpiexec -n 2 -ppn 1 --cpu-bind none nvidia-cuda-mps-control -d
-sleep 2
-run_case gpu-16-per-node-mps $N:mpiprocs=16:ngpus=4 ./xthi --warn "share each GPU through MPS"
-mpiexec -n 2 -ppn 1 bash -c 'echo quit | nvidia-cuda-mps-control'
+# with MPS running, on the first node only: a daemon started through mpiexec
+# does not outlive the mpiexec step
+if nvidia-cuda-mps-control -d; then
+  sleep 2
+  run_case gpu-16-ranks-mps 1:ncpus=64:mpiprocs=16:ngpus=4 ./xthi --warn "share each GPU through MPS"
+  echo quit | nvidia-cuda-mps-control
+else
+  result gpu-16-ranks-mps 0 "could not start the MPS daemon"
+fi
 
 status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
 time_case gpu-4-per-node  $N:mpiprocs=4:ngpus=4  mpiexec -n 8 -ppn 4 --cpu-bind none
