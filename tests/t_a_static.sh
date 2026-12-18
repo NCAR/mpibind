@@ -21,3 +21,11 @@ test_a3_executable_and_final_newline () {
   done
   local f; for f in "$TESTS"/run.sh "$TESTS"/fakes/*; do [ -x "$f" ] || fail "$f is not executable"; done
 }
+
+test_a4_common_code_matches () {
+  # cpu_bind and gpu_bind carry the same block of helpers so that each stays one file
+  local block='/^# ---- common to cpu_bind and gpu_bind/,/^# ---- end of common code ----$/p' a b
+  a=$(sed -n "$block" "$ROOT/cpu_bind"); b=$(sed -n "$block" "$ROOT/gpu_bind")
+  [ -n "$a" ] || fail "no common block in cpu_bind"
+  assert_eq "$a" "$b" "common blocks differ"
+}

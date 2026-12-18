@@ -1,5 +1,5 @@
 # G. gpu_bind mapping. Each line of bind_all output is "<rank> <cpus> <gpu>".
-# Fixture layout (tests/fixtures/make-synthetic.py):
+# Fixture layout (real captures except interleaved):
 #   derecho-gpu:   1 socket x 64 cores, NUMA n = cores 16n..16n+15, GPU g on NUMA 3-g
 #   casper-v100-4: 2 x 18 cores, GPUs 0,1 on NUMA 0 (cores 0-17), GPUs 2,3 on NUMA 1 (18-35)
 #   casper-v100-8: as above, GPUs 0-3 on NUMA 0, GPUs 4-7 on NUMA 1
@@ -25,7 +25,6 @@ test_g2_casper_v100_8 () {
   use_fixture casper-v100-8
   assert_eq "0 0 0;1 1 1;2 2 2;3 3 3;4 18 4;5 19 5;6 20 6;7 21 7" "$(flat "$(bind_all gpu_bind openmpi 8)")"
 }
-xfail test_g2_numa_shared_by_non_adjacent_gpus "G9: core index lrank % nnode_nranks collides"
 test_g2_numa_shared_by_non_adjacent_gpus () {
   use_fixture interleaved
   local out; out=$(bind_all gpu_bind cray-mpich 4)
@@ -45,7 +44,6 @@ test_g4_mps_ranks_packed_floor_ceil () {
   assert_eq "0 0 1 1 2 3" "$(awk '{print $3}' <<<"$out" | paste -sd' ')" "GPU per rank"
   assert_eq "" "$(overlap "$out")" "ranks share cores"
 }
-xfail test_g5_threads_get_one_core_each "G2: each rank gets exactly one core"
 test_g5_threads_get_one_core_each () {
   use_fixture derecho-gpu; export OMP_NUM_THREADS=4
   local out c; out=$(bind_all gpu_bind cray-mpich 4)
@@ -53,13 +51,14 @@ test_g5_threads_get_one_core_each () {
     assert_eq 4 "$(expand_cpus "$c" | wc -w)" "cores for 4 threads ($c)"
   done
 }
-xfail test_g6_missing_affinity "G4: division by zero, then numactl -C \"\""
 test_g6_missing_affinity () {
-  use_fixture derecho-gpu; export FAKE_NO_TOPO=1 FAKE_BIND_LOG=$TW/binds
-  bind_all gpu_bind cray-mpich 4 >/dev/null
-  if grep -q 'cpus=$' "$TW/binds" 2>/dev/null; then fail "a rank was bound to an empty CPU list"; fi
+  # G4: no NUMA node for the GPUs: contiguous cores, and the first rank says so
+  use_fixture derecho-gpu; export FAKE_NO_TOPO=1
+  assert_eq "0 0 0;1 1 1;2 2 2;3 3 3" "$(flat "$(bind_all gpu_bind cray-mpich 4)")"
+  assert_contains "$(bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" \
+    "nvidia-smi reports no NUMA node for GPU 0; ranks are bound to contiguous cores in the order of the cpuset instead"
+  assert_eq "" "$(bind_one gpu_bind cray-mpich 1 4 2>&1 >/dev/null)" "only the first rank warns"
 }
-xfail test_g7_user_gpu_support_setting_kept "G1: MPICH_GPU_SUPPORT_ENABLED forced to 1"
 test_g7_user_gpu_support_setting_kept () {
   use_fixture derecho-gpu
   local out; out=$(MPICH_GPU_SUPPORT_ENABLED=0 bind_one gpu_bind cray-mpich 0 1)
@@ -84,7 +83,7 @@ test_g9_report_matches_binding () {
       "$(cat "$tmp_logdir/rankinfo.$r")" "rank $r"
   done
 }
-xfail test_g10_nvidia_smi_calls_bounded "G5: lsize+3 nvidia-smi calls per rank"
+xfail test_g10_nvidia_smi_calls_bounded "G5: one nvidia-smi -L plus one topo call per GPU (Step 8: one call)"
 test_g10_nvidia_smi_calls_bounded () {
   use_fixture derecho-gpu; export FAKE_SMI_LOG=$TW/smi
   bind_one gpu_bind cray-mpich 0 64 >/dev/null
@@ -98,16 +97,48 @@ test_g11_casper_openmpi_ucx_tls () {
   assert_contains "$(bind_one gpu_bind openmpi 0 1)" "ucx_tls=unset" "Derecho host"
   assert_contains "$(FAKE_HOST=casper25 bind_one gpu_bind cray-mpich 0 1)" "ucx_tls=unset" "cray-mpich"
 }
-xfail test_g12_oversubscribed_shared "G6: ranks wrap onto the same core silently"
 test_g12_oversubscribed_shared () {
+  # decision 1: more ranks x threads than cores: unbound, GPUs still assigned
   use_fixture derecho-gpu; export FAKE_PHYSCPUBIND="16 17" FAKE_GPUS="0 1"
-  local out st; out=$(bind_all gpu_bind cray-mpich 3); st=$?
-  # policy undecided (plan decision 1): either fail, or never share a core
-  [ $st -ne 0 ] || assert_eq "" "$(overlap "$out")" "ranks share cores"
+  assert_unbound gpu_bind 3
+  assert_eq "0 0 1" "$(bind_all gpu_bind cray-mpich 3 | awk '{print $NF}' | paste -sd' ')" "GPUs"
 }
 test_g13_intel_mpi_rejected () {
   use_fixture derecho-gpu
   local out; out=$(bind_one gpu_bind intel-mpi 0 1 2>&1); local st=$?
   assert_status 2 "$st"
   assert_contains "$out" "requires cray-mpich or openmpi"
+}
+test_g14_ranks_sharing_gpus_warn () {
+  use_fixture derecho-gpu
+  local err; err=$(bind_one gpu_bind cray-mpich 0 6 2>&1 >/dev/null)
+  assert_contains "$err" "6 ranks share 4 GPUs (1-2 ranks per GPU, consecutive ranks on the same GPU)"
+  assert_eq "" "$(bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" "one rank per GPU is quiet"
+}
+test_g15_threads_and_omp_settings () {
+  # G2: as many GPU-local cores as threads, and the OMP binding cpu_bind sets
+  use_fixture casper-v100-8; export OMP_NUM_THREADS=4
+  assert_eq "0 0-3 0;1 4-7 1;2 8-11 2;3 12-15 3;4 18-21 4;5 22-25 5;6 26-29 6;7 30-33 7" \
+    "$(flat "$(bind_all gpu_bind openmpi 8)")"
+  assert_contains "$(bind_one gpu_bind openmpi 0 8)" "omp=4 places=threads bind=close"
+}
+test_g16_numa_short_of_cores_falls_back () {
+  # 4 cores on NUMA 1 only; GPU 0 (whole-node GPU 1) is on NUMA 2
+  use_fixture derecho-gpu; export FAKE_PHYSCPUBIND="16 17 18 19" FAKE_GPUS="1 2"
+  assert_contains "$(bind_one gpu_bind cray-mpich 0 2 2>&1 >/dev/null)" "NUMA node 2 has 0 of the 1 cores its ranks need"
+}
+test_g17_report_for_threads_and_unbound () {
+  use_fixture derecho-gpu; export enable_logs=1 tmp_logdir=$TW/logs OMP_NUM_THREADS=4; mkdir -p "$tmp_logdir"
+  bind_one gpu_bind cray-mpich 1 4 >/dev/null
+  assert_eq "rank: 1, cores: 32-35, CUDA DEVICE: 1, UUID: $(sed -n 's/^GPU 1: .*UUID: \(.*\))/\1/p' "$FAKE_HW/nvidia-smi_L.out")" \
+    "$(cat "$tmp_logdir/rankinfo.1")"
+  export OMP_NUM_THREADS=32
+  bind_one gpu_bind cray-mpich 1 4 >/dev/null 2>&1
+  assert_contains "$(cat "$tmp_logdir/rankinfo.1")" "rank: 1, cores: unbound (oversubscribed), CUDA DEVICE: 1"
+}
+test_g18_no_visible_gpus_is_an_error () {
+  use_fixture derecho-gpu; export FAKE_GPUS="9"
+  local out; out=$(bind_one gpu_bind cray-mpich 0 1 2>&1); local st=$?
+  assert_status 1 "$st"
+  assert_contains "$out" "nvidia-smi lists no GPUs for this job"
 }
