@@ -79,3 +79,32 @@ test_c8_select_as_pbs_rewrites_it () {
   mpibind_run "1:ncpus=36:mem=300gb:ngpus=8:gpu_type=v100_8way:mpiprocs=8:ompthreads=1:Qlist=nvgpu:os=opensuse15" openmpi 8 ./app
   assert_eq "-np 8 --map-by ppr:8:node --bind-to none --oversubscribe -x OMP_NUM_THREADS=1 -x TMPDIR D/gpu_bind ./app" "$ARGS" "casper v100"
 }
+
+# C9: chunk parsing (plan Step 5): exact keys, defaults, numbers, malformed chunks
+test_c9_keys_match_exactly () {
+  # a key that only contains "ngpus" or "mpiprocs" must not be read as them
+  mpibind_run "1:ncpus=4:mpiprocs=2:xngpus=4:ompthreads=2:my_mpiprocs=7" cray-mpich 2 ./app
+  assert_eq "-n 2 -ppn 2 --cpu-bind none -env OMP_NUM_THREADS=2 D/cpu_bind ./app" "$ARGS"
+}
+test_c9_leading_zeros_are_decimal () {
+  mpibind_run "01:ncpus=128:mpiprocs=08:ompthreads=09" cray-mpich 8 ./app
+  assert_status 0 "$STATUS"
+  assert_eq "-n 8 -ppn 8 --cpu-bind none -env OMP_NUM_THREADS=9 D/cpu_bind ./app" "$ARGS"
+}
+test_c9_bad_numbers_and_empty_chunks_are_errors () {
+  local sel
+  for sel in "1:ncpus=4:mpiprocs=two" "1:ncpus=4:mpiprocs=2:ompthreads=x" "1:mpiprocs=2:ngpus=all" \
+             "1:ncpus=4:mpiprocs=2+" "1:ncpus=4:mpiprocs=2++1:ncpus=4:mpiprocs=2" "+1:ncpus=4:mpiprocs=2"; do
+    mpibind_run "$sel" cray-mpich 2 ./app
+    assert_status 1 "$STATUS" "$sel"
+    assert_eq "<mpiexec not run>" "$ARGV" "$sel"
+    assert_contains "$OUT" "mpibind: error:" "$sel"
+  done
+}
+test_c9_chunks_split_without_awk () {
+  # M10: the order came from awk's unspecified for-in order; splitting is now in bash
+  mkdir -p "$TW/noawk"; printf '#!/bin/sh\necho "awk called" >&2; exit 1\n' > "$TW/noawk/awk"; chmod +x "$TW/noawk/awk"
+  PATH=$TW/noawk:$PATH mpibind_run "1:ncpus=4:mpiprocs=1+1:ncpus=4:mpiprocs=2+1:ncpus=4:mpiprocs=3" cray-mpich 6 ./app
+  assert_not_contains "$OUT" "awk called"
+  assert_eq "1 2 3 " "$(sed "s/\[-n\]\[\([0-9]*\)\]/\1 /g; s/\[[^]]*\]//g" <<<"$ARGV")"
+}
