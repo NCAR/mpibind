@@ -6,7 +6,8 @@ with import-capture.sh. interleaved is a layout no NCAR node has.
 
 Each fixture directory holds the files the fakes in tests/fakes read:
   lscpu.out, lscpu_p.out, physcpubind, numactl_H.out   (CPU side)
-  nvidia-smi_L.out, topo_i_<g>.out, proc_nvidia_gpus/<busid>   (GPU side)
+  nvidia-smi_L.out, query_gpu.csv, topo_i_<g>.out, proc_nvidia_gpus/<busid>,
+  pci_devices/<busid>/numa_node                                   (GPU side)
 Run from anywhere: python3 tests/fixtures/make-synthetic.py
 """
 import os, shutil
@@ -49,10 +50,15 @@ for name, (ns, cps, tpc, nnuma, gpu_numa) in FIXTURES.items():
     write(os.path.join(d, "numactl_H.out"), "\n".join(lines) + "\n")
     if gpu_numa:
         os.makedirs(os.path.join(d, "proc_nvidia_gpus"))
-        smi = []
+        smi, query = [], []
         for g, n in enumerate(gpu_numa):
             smi.append(f"GPU {g}: NVIDIA Fake-GPU (UUID: GPU-{g:08x}-aaaa-bbbb-cccc-dddddddddddd)")
             write(os.path.join(d, f"topo_i_{g}.out"), f"NUMA IDs of closest CPU: {n}\n")
             write(os.path.join(d, "proc_nvidia_gpus", f"0000:{g + 1:02x}:00.0"), "")
+            pci = os.path.join(d, "pci_devices", f"0000:{g + 1:02x}:00.0")
+            os.makedirs(pci)
+            write(os.path.join(pci, "numa_node"), f"{n}\n")
+            query.append(f"{g}, GPU-{g:08x}-aaaa-bbbb-cccc-dddddddddddd, 00000000:{g + 1:02X}:00.0")
         write(os.path.join(d, "nvidia-smi_L.out"), "\n".join(smi) + "\n")
+        write(os.path.join(d, "query_gpu.csv"), "\n".join(query) + "\n")
 print("wrote", ", ".join(FIXTURES))

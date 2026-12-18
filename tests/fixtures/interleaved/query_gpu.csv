@@ -1,0 +1,4 @@
+0, GPU-00000000-aaaa-bbbb-cccc-dddddddddddd, 00000000:01:00.0
+1, GPU-00000001-aaaa-bbbb-cccc-dddddddddddd, 00000000:02:00.0
+2, GPU-00000002-aaaa-bbbb-cccc-dddddddddddd, 00000000:03:00.0
+3, GPU-00000003-aaaa-bbbb-cccc-dddddddddddd, 00000000:04:00.0

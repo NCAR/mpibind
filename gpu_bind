@@ -2,9 +2,13 @@
 # gpu_bind: give one MPI rank a GPU and cores near it, then exec the program.
 # mpibind runs this for every rank; it is not meant to be run directly.
 #
-# GPUs: ranks are spread evenly over the visible GPUs, consecutive ranks on the
-# same GPU (6 ranks on 4 GPUs: 0 0 1 1 2 3). Several ranks per GPU need MPS or a
-# shared compute mode; the first rank on the node warns when that happens.
+# GPUs: one nvidia-smi query lists the GPUs the job can see; each GPU's NUMA node
+# comes from sysfs. Ranks are spread evenly over the GPUs, consecutive ranks on
+# the same GPU (6 ranks on 4 GPUs: 0 0 1 1 2 3). When ranks share a GPU, the
+# first rank on the node warns and says how they will share it (MPS, time
+# slicing in the Default compute mode, or not at all in Exclusive_Process).
+# CUDA_VISIBLE_DEVICES is the nvidia-smi index, with CUDA_DEVICE_ORDER=PCI_BUS_ID
+# so that CUDA numbers the GPUs the same way.
 # Cores (one per OpenMP thread, using one hardware thread per core):
 #  - GPU-local: each rank gets cores on its GPU's NUMA node, by its position
 #    among the ranks whose GPUs share that NUMA node.
@@ -105,22 +109,30 @@ threads_per_rank
 read_topology
 need=$((lsize * nthds))
 
-# The GPUs this job can see. In a shared allocation the device cgroup hides the
-# others and nvidia-smi numbers the visible ones from 0; /proc still lists all.
-hardware_ngpus=$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ | wc -l)  # the override is for tests/
-smi_list=$(nvidia-smi -L 2>/dev/null)
-gpus=($(sed -n 's/^GPU \([0-9]\+\):.*/\1/p' <<< "$smi_list"))
+# The GPUs this job can see, from one nvidia-smi call. In a shared allocation
+# the device cgroup hides the others and nvidia-smi numbers the visible ones
+# from 0; /proc still lists all of the node's GPUs.
+hardware_ngpus=$(ls "${MPIBIND_TEST_GPU_DIR:-/proc/driver/nvidia/gpus}"/ 2>/dev/null | wc -l)  # the override is for tests/
+gpus=(); gpu_uuid=(); gpu_numa=(); gpu_mode=()
+while IFS=', ' read -r idx uuid bus mode; do
+  [[ "$idx" =~ ^[0-9]+$ ]] || continue
+  # NUMA node from sysfs: the PCI domain is 8 hex digits in nvidia-smi, 4 in sysfs
+  bus=${bus,,}; dom=${bus%%:*}; bus=${dom: -4}:${bus#*:}
+  n=$(cat "${MPIBIND_TEST_PCI_DIR:-/sys/bus/pci/devices}/$bus/numa_node" 2>/dev/null)
+  gpus+=("$idx"); gpu_uuid+=("$uuid"); gpu_mode+=("$mode"); gpu_numa+=("$n")
+done < <(nvidia-smi --query-gpu=index,uuid,pci.bus_id,compute_mode --format=csv,noheader 2>/dev/null)
 ngpus=${#gpus[@]}
 if [ "$ngpus" -eq 0 ]; then
   echo "mpibind: error: $(hostname): nvidia-smi lists no GPUs for this job" >&2
   exit 1
 fi
-# NUMA node of each GPU ("" when nvidia-smi reports none)
-gpu_numa=()
-for g in "${gpus[@]}"; do
-  n=$(nvidia-smi topo -i "$g" -C 2>/dev/null | awk '{print $NF}')
-  [[ "$n" =~ ^[0-9]+$ ]] || n=""
-  gpu_numa+=("$n")
+# sysfs gives -1 when the firmware reports no locality; on a node whose cores
+# are all on one NUMA node, that node is the answer
+one_numa=$(printf '%s\n' "${core_node[@]}" | sort -u)
+for ((g = 0; g < ngpus; g++)); do
+  if [[ ! "${gpu_numa[g]}" =~ ^[0-9]+$ ]]; then
+    if [ "$(wc -l <<< "$one_numa")" -eq 1 ] && [ -n "$one_numa" ]; then gpu_numa[g]=$one_numa; else gpu_numa[g]=""; fi
+  fi
 done
 
 # GPU of every local rank: floor or ceiling of lsize/ngpus ranks per GPU
@@ -132,11 +144,30 @@ for ((g = 0; g < ngpus; g++)); do
 done
 local_gpu=${gpus[rank_gpu[lrank]]}
 
+# Several ranks on one GPU: say how they will share it
 if [ "$lrank" -eq 0 ] && [ "$lsize" -gt "$ngpus" ]; then
   per=$base; [ "$rem" -gt 0 ] && per="$base-$((base + 1))"
-  warn "$lsize ranks share $ngpus GPUs ($per ranks per GPU, consecutive ranks on the same GPU);" \
-    "this needs MPS or a GPU compute mode that allows several processes"
+  share="$lsize ranks share $ngpus GPUs ($per ranks per GPU, consecutive ranks on the same GPU)"
+  excl=""
+  for ((g = 0; g < ngpus && g < lsize; g++)); do
+    [ "${gpu_mode[g]}" = "Exclusive_Process" ] && excl+="${excl:+, }${gpus[g]}"
+  done
+  if [ -p "${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control" ]; then
+    warn "$share; the MPS daemon is running, so they share each GPU through MPS"
+  elif [ -n "$excl" ]; then
+    if [[ "$excl" == *,* ]]; then excl="GPUs $excl are"; else excl="GPU $excl is"; fi
+    warn "$share; $excl in Exclusive_Process mode and the MPS daemon is not running," \
+      "so only one rank per GPU can use it; start MPS (nvidia-cuda-mps-control -d) before mpibind"
+  else
+    warn "$share; without the MPS daemon they time-slice each GPU (compute mode Default)," \
+      "and starting MPS (nvidia-cuda-mps-control -d) usually performs better"
+  fi
 fi
+for ((g = 0; g < ngpus; g++)); do
+  if [ "$lrank" -eq 0 ] && [ "${gpu_mode[g]}" = "Prohibited" ]; then
+    warn "GPU ${gpus[g]} is in Prohibited compute mode, so no rank can use it"
+  fi
+done
 if [ "$grank" -eq 0 ] && { [ "$navail" -lt "$hardware_npcores" ] || [ "$ngpus" -lt "$hardware_ngpus" ]; }; then
   echo "mpibind: binding for shared node usage on $navail of the $hardware_npcores cores and $ngpus of the $hardware_ngpus GPUs. Affinity may not be optimal." >&2
 fi
@@ -160,7 +191,7 @@ else
   for ((r = 0; r < lsize; r++)); do
     n=${gpu_numa[rank_gpu[r]]}
     if [ -z "$n" ]; then
-      why="nvidia-smi reports no NUMA node for GPU ${gpus[rank_gpu[r]]}"; break
+      why="sysfs reports no NUMA node for GPU ${gpus[rank_gpu[r]]}"; break
     fi
     numa_need[$n]=$(( ${numa_need[$n]:-0} + nthds ))
   done
@@ -193,9 +224,12 @@ else
   fi
 fi
 
-# Restrict this rank to the selected GPU and bind to the selected cores
+# Restrict this rank to the selected GPU and bind to the selected cores. The
+# index is in PCI order, as nvidia-smi numbers GPUs; CUDA_DEVICE_ORDER makes
+# CUDA use the same order (plan decision 3). A user's setting wins.
+export CUDA_DEVICE_ORDER=${CUDA_DEVICE_ORDER:-PCI_BUS_ID}
 export CUDA_VISIBLE_DEVICES=$local_gpu
-export MPIBIND_GPU_UUID=$(sed -n "s/^GPU $local_gpu: .*(UUID: \(GPU-[0-9a-f-]*\)).*/\1/p" <<< "$smi_list")
+export MPIBIND_GPU_UUID=${gpu_uuid[rank_gpu[lrank]]}
 if [ "$enable_logs" -eq 1 ]; then
   echo "rank: $grank, cores: ${bind:-unbound (oversubscribed)}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > "$tmp_logdir/rankinfo.$grank"
 fi

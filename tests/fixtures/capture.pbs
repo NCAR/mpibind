@@ -30,4 +30,24 @@ if nvidia-smi -L > nvidia-smi_L.out 2>&1; then
   # the older gpu_bind used per-core affinity; keep a few samples of that format
   for c in 0 1 $(( $(nproc --all) / 2 )); do nvidia-smi topo -c "$c" > "topo_c_$c.out" 2>&1; done
 fi
+# AMD GPUs (Casper MI300A): KFD topology, DRM devices, ROCm tools if present, and
+# the visibility variables PBS sets
+if [ -d /sys/class/kfd/kfd/topology/nodes ]; then
+  env | grep -E '^(ROCR_VISIBLE_DEVICES|HIP_VISIBLE_DEVICES|GPU_DEVICE_ORDINAL|CUDA_VISIBLE_DEVICES)=' > amd_env.txt
+  for n in /sys/class/kfd/kfd/topology/nodes/*; do
+    { echo "== $n gpu_id=$(cat $n/gpu_id 2>&1)"; cat $n/properties 2>&1; } >> kfd_nodes.txt
+  done
+  for d in /sys/class/drm/card*/device; do
+    [ -e "$d/vendor" ] || continue
+    echo "$d $(readlink -f $d) vendor=$(cat $d/vendor) numa_node=$(cat $d/numa_node 2>&1) local_cpulist=$(cat $d/local_cpulist 2>&1)"
+  done > drm_devices.txt
+  module load rocm >/dev/null 2>&1
+  if command -v rocm-smi >/dev/null; then
+    rocm-smi --showbus --showuniqueid --showtopo > rocm-smi.out 2>&1
+  fi
+  if command -v amd-smi >/dev/null; then
+    amd-smi list > amd-smi_list.out 2>&1
+    amd-smi topology > amd-smi_topology.out 2>&1
+  fi
+fi
 ls -l

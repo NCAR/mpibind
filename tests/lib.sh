@@ -29,7 +29,7 @@ use_fixture () {      # name: a directory under tests/fixtures
   export FAKE_HW=$TESTS/fixtures/$1
   [ -d "$FAKE_HW" ] || fail "no fixture $1"
   if [ -d "$FAKE_HW/proc_nvidia_gpus" ]; then
-    export MPIBIND_TEST_GPU_DIR=$FAKE_HW/proc_nvidia_gpus
+    export MPIBIND_TEST_GPU_DIR=$FAKE_HW/proc_nvidia_gpus MPIBIND_TEST_PCI_DIR=$FAKE_HW/pci_devices
   else
     mkdir -p "$TW/nogpus"; export MPIBIND_TEST_GPU_DIR=$TW/nogpus
   fi

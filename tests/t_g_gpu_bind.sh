@@ -51,13 +51,24 @@ test_g5_threads_get_one_core_each () {
     assert_eq 4 "$(expand_cpus "$c" | wc -w)" "cores for 4 threads ($c)"
   done
 }
+# copy the fixture's sysfs PCI tree into $TW and set every GPU's numa_node to $1
+pci_numa () {
+  cp -r "$FAKE_HW/pci_devices" "$TW/pci"; export MPIBIND_TEST_PCI_DIR=$TW/pci
+  local f; for f in "$TW"/pci/*/numa_node; do echo "$1" > "$f"; done
+}
 test_g6_missing_affinity () {
-  # G4: no NUMA node for the GPUs: contiguous cores, and the first rank says so
-  use_fixture derecho-gpu; export FAKE_NO_TOPO=1
+  # G4: no NUMA node for the GPUs (-1 in sysfs): contiguous cores, and the first rank says so
+  use_fixture derecho-gpu; pci_numa -1
   assert_eq "0 0 0;1 1 1;2 2 2;3 3 3" "$(flat "$(bind_all gpu_bind cray-mpich 4)")"
   assert_contains "$(bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" \
-    "nvidia-smi reports no NUMA node for GPU 0; ranks are bound to contiguous cores in the order of the cpuset instead"
+    "sysfs reports no NUMA node for GPU 0; ranks are bound to contiguous cores in the order of the cpuset instead"
   assert_eq "" "$(bind_one gpu_bind cray-mpich 1 4 2>&1 >/dev/null)" "only the first rank warns"
+}
+test_g6_no_numa_on_a_one_numa_cpuset_is_fine () {
+  # -1 is harmless when every core the job has is on one NUMA node
+  use_fixture derecho-gpu; pci_numa -1; export FAKE_PHYSCPUBIND="16 17 18 19" FAKE_GPUS="1 2"
+  assert_eq "0 16 0;1 17 1" "$(flat "$(bind_all gpu_bind cray-mpich 2)")"
+  assert_eq "" "$(bind_one gpu_bind cray-mpich 0 2 2>&1 >/dev/null | grep -v 'shared node usage')"
 }
 test_g7_user_gpu_support_setting_kept () {
   use_fixture derecho-gpu
@@ -69,9 +80,11 @@ test_g7_gpu_support_default_on () {
   assert_contains "$(bind_one gpu_bind cray-mpich 0 1)" "gpu_support=1"
 }
 test_g8_cuda_visible_devices_is_index () {
-  # current scheme: the nvidia-smi index (plan decision 3 may change this to the UUID)
+  # plan decision 3: the nvidia-smi index, with CUDA numbering GPUs in PCI order too
   use_fixture derecho-gpu
-  assert_contains "$(bind_one gpu_bind cray-mpich 3 4)" "cvd=3"
+  assert_contains "$(bind_one gpu_bind cray-mpich 3 4)" "cvd=3 "
+  assert_contains "$(bind_one gpu_bind cray-mpich 3 4)" "order=PCI_BUS_ID "
+  assert_contains "$(CUDA_DEVICE_ORDER=FASTEST_FIRST bind_one gpu_bind cray-mpich 3 4)" "order=FASTEST_FIRST " "user value"
 }
 test_g9_report_matches_binding () {
   use_fixture derecho-gpu; export enable_logs=1 tmp_logdir=$TW/logs; mkdir -p "$tmp_logdir"
@@ -83,12 +96,10 @@ test_g9_report_matches_binding () {
       "$(cat "$tmp_logdir/rankinfo.$r")" "rank $r"
   done
 }
-xfail test_g10_nvidia_smi_calls_bounded "G5: one nvidia-smi -L plus one topo call per GPU (Step 8: one call)"
 test_g10_nvidia_smi_calls_bounded () {
   use_fixture derecho-gpu; export FAKE_SMI_LOG=$TW/smi
-  bind_one gpu_bind cray-mpich 0 64 >/dev/null
-  local n; n=$(wc -l < "$TW/smi")
-  [ "$n" -le 4 ] || fail "$n nvidia-smi calls for one rank of 64"
+  bind_one gpu_bind cray-mpich 0 64 >/dev/null 2>&1
+  assert_eq 1 "$(wc -l < "$TW/smi")" "nvidia-smi calls for one rank of 64"
 }
 test_g11_casper_openmpi_ucx_tls () {
   use_fixture casper-v100-4
@@ -138,6 +149,27 @@ test_g17_report_for_threads_and_unbound () {
 }
 test_g18_no_visible_gpus_is_an_error () {
   use_fixture derecho-gpu; export FAKE_GPUS="9"
+  local out; out=$(bind_one gpu_bind cray-mpich 0 1 2>&1); local st=$?
+  assert_status 1 "$st"
+  assert_contains "$out" "nvidia-smi lists no GPUs for this job"
+}
+test_g19_sharing_message_follows_compute_mode_and_mps () {
+  use_fixture derecho-gpu
+  local err
+  err=$(bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
+  assert_contains "$err" "8 ranks share 4 GPUs (2 ranks per GPU"
+  assert_contains "$err" "time-slice each GPU (compute mode Default)" "Default mode"
+  err=$(FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
+  assert_contains "$err" "GPUs 0, 1, 2, 3 are in Exclusive_Process mode and the MPS daemon is not running" "exclusive"
+  mkdir -p "$TW/mps"; mkfifo "$TW/mps/control"
+  err=$(CUDA_MPS_PIPE_DIRECTORY=$TW/mps FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
+  assert_contains "$err" "the MPS daemon is running, so they share each GPU through MPS" "MPS"
+  assert_eq "" "$(FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" "one rank per GPU"
+  assert_contains "$(FAKE_COMPUTE_MODE=Prohibited bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" \
+    "GPU 0 is in Prohibited compute mode, so no rank can use it"
+}
+test_g20_nvidia_smi_failure_is_an_error () {
+  use_fixture derecho-gpu; export FAKE_SMI_FAIL=1
   local out; out=$(bind_one gpu_bind cray-mpich 0 1 2>&1); local st=$?
   assert_status 1 "$st"
   assert_contains "$out" "nvidia-smi lists no GPUs for this job"
