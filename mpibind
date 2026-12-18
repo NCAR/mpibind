@@ -73,9 +73,8 @@ warn () {
    echo "mpibind: warning: $*" >&2
 }
 
-# Parse a chunk of the PBS select line and print the mpiexec arguments.
-# A malformed chunk prints an error and returns 1: callers run this in $( ),
-# where an exit would leave only the subshell, so they must check the status.
+# Parse a chunk of the PBS select line into the array chunk_args (the mpiexec
+# arguments for that chunk). A malformed chunk prints an error and returns 1.
 parse_chunk () {
    chunk=$1
    if [[ ! "$chunk" =~ ^[0-9]+: ]]; then
@@ -96,11 +95,11 @@ parse_chunk () {
    tot_mpi=$((nodes_in_chunk*mpi_per_node))
    case "$LMOD_FAMILY_MPI" in
       cray-mpich)
-         printf "%s" "-n $tot_mpi -ppn $mpi_per_node --cpu-bind none -env OMP_NUM_THREADS=$omp_per_node " ;;
+         chunk_args=(-n "$tot_mpi" -ppn "$mpi_per_node" --cpu-bind none -env "OMP_NUM_THREADS=$omp_per_node") ;;
       openmpi)
-         printf "%s" "-np $tot_mpi --map-by ppr:$mpi_per_node:node --bind-to none --oversubscribe -x OMP_NUM_THREADS=$omp_per_node -x TMPDIR " ;;
+         chunk_args=(-np "$tot_mpi" --map-by "ppr:$mpi_per_node:node" --bind-to none --oversubscribe -x "OMP_NUM_THREADS=$omp_per_node" -x TMPDIR) ;;
       intel-mpi)
-         printf "%s" "-n $tot_mpi -ppn $mpi_per_node -genvall -genv I_MPI_PIN=no -genv OMP_NUM_THREADS=$omp_per_node " ;;
+         chunk_args=(-n "$tot_mpi" -ppn "$mpi_per_node" -genvall -genv I_MPI_PIN=no -genv "OMP_NUM_THREADS=$omp_per_node") ;;
       *)
          echo "mpibind: error: unsupported MPI library '$LMOD_FAMILY_MPI'" >&2
          return 1 ;;
@@ -122,41 +121,36 @@ mpibind_style () {
    fi
 }
 
-# determine argument free mode or argument parse mode
+# Split the command line into mpibind options and the program to run.
+# Sets mode, the array exec_args (program and its arguments), and, through
+# parse_mpi_opts, the arrays mpi_opts and helper_opts. Arguments are never
+# joined into a string, so spaces, globs, empty strings and "--" reach the
+# program as given.
 arg_mode () {
-   argline=$1
-   unset mode
-   # if the first character of the first argument is a dash then
-   # assume we are in argument parse mode
-   fc="${argline:0:1}"
-   if [ "$fc" == "-" ]; then
+   mpi_opts=(); helper_opts=(); exec_args=()
+   if [ "$1" == "--" ]; then
+      # "mpibind -- ./app": everything after the "--" is the program
+      shift
+      mode="argfree"
+      exec_args=("$@")
+   elif [ "${1:0:1}" == "-" ]; then
+      # the first argument starts with a dash: options up to the first "--"
       mode="argparse"
-      # split at the first " -- ": options for mpiexec before it, and the
-      # executable and its arguments (which may contain "--" too) after it
-      if [[ "$argline" == *" -- "* ]]; then
-         mpi_opt_line=${argline%%" -- "*}   # options to pass to the MPI library
-         exec_line=${argline#*" -- "}       # executable and executable arguments
-      elif [[ "$argline" == *" --" ]]; then
-         mpi_opt_line=${argline% --}        # options, then "--" and no program
-         exec_line=""
-      else
-         mpi_opt_line=$argline
-         exec_line=""
-      fi
-      # split mpi_opt_line into an array of individual options
-      delimiter=" "
-      s=$mpi_opt_line$delimiter
-      declare -a mpi_opts=();
-      while [[ $s ]]; do
-         mpi_opts+=( "${s%%"$delimiter"*}" )
-         s=${s#*"$delimiter"}
+      local opts=()
+      while [ $# -gt 0 ]; do
+         if [ "$1" == "--" ]; then
+            shift
+            exec_args=("$@")
+            break
+         fi
+         opts+=("$1")
+         shift
       done
       # parse and translate the MPI options
-      parse_mpi_opts mpi_opts
+      parse_mpi_opts "${opts[@]}"
    else
       mode="argfree"
-      mpi_opt_line=""
-      exec_line=$1
+      exec_args=("$@")
    fi
 }
 
@@ -174,13 +168,8 @@ parse_mpi_opts () {
                               ["--line-buffer","openmpi"]="--stream-buffering=1"
                               ["--line-buffer","intel-mpi"]=""
                               )
-   # string of MPI options that will be passed to mpiexec
-   mpi_opt_str=""
-   local -n opt_arr=$1
-   n_opts=${#opt_arr[@]}
-   i=0
-   while [[ $i -lt $n_opts ]]; do
-      opt=${opt_arr[$i]}
+   local opt xlated flags flag flag_array
+   for opt in "$@"; do
       case "$opt" in
          --help | -h)
             # print usage and exit
@@ -189,76 +178,59 @@ parse_mpi_opts () {
          --ddt)
             # run a program, bound with mpibind, under the DDT debugger
             launch_helper=ddt
-            i=$((i+1))
             ;;
          --ddt-connect)
             # DDT remote connect shortcut
             launch_helper=ddt
-            helper_opt_str+="--connect "
-            i=$((i+1))
+            helper_opts+=(--connect)
             ;;
          --ddt-offline)
             # DDT offline mode
             launch_helper=ddt
-            helper_opt_str+="--offline "
-            i=$((i+1))
+            helper_opts+=(--offline)
             ;;
-         --label)
-            # label MPI output by rank
+         --label|--line-buffer)
+            # label MPI output by rank / line buffered MPI output
+            # (some libraries have no equivalent: the option is then dropped)
             xlated=${xlate_mpi_opt["$opt","$LMOD_FAMILY_MPI"]}
-            mpi_opt_str+="$xlated "
-            i=$((i+1))
-            ;;
-         --line-buffer)
-            # line buffed MPI output
-            xlated=${xlate_mpi_opt["$opt","$LMOD_FAMILY_MPI"]}
-            mpi_opt_str+="$xlated "
-            i=$((i+1))
+            if [ -n "$xlated" ]; then
+               mpi_opts+=("$xlated")
+            fi
             ;;
          --map)
             # run a program, bound with mpibind, under the MAP profiler
             launch_helper=map
-            i=$((i+1))
             ;;
          --map-connect)
             # MAP remote connect shortcut
             launch_helper=map
-            helper_opt_str+="--connect "
-            i=$((i+1))
+            helper_opts+=(--connect)
             ;;
          --map-profile)
             # MAP offline mode
             launch_helper=map
-            helper_opt_str+="--profile "
-            i=$((i+1))
+            helper_opts+=(--profile)
             ;;
          --pass-flags=*|--ddt-flags=*|--map-flags=*)
             # pass MPI flags through to the underlying MPI library
             # no translation is performed, so the user must ensure that the
             # flags are valid for their loaded MPI library
 
-            # strip off the leading --pass-flags=
+            # strip off the leading --pass-flags= and split the rest at commas
+            # and whitespace, as earlier versions did (but without globbing)
             flags=${opt#*=}
-            # split flags at commas
-            delimiter=","
-            s=$flags$delimiter
-            declare -a flag_array=();
-            while [[ $s ]]; do
-               flag_array+=( "${s%%"$delimiter"*}" )
-               s=${s#*"$delimiter"}
-            done
-            # add each flag to the mpi_opt_str
+            IFS=$', \t\n' read -r -a flag_array <<< "$flags"
             for flag in "${flag_array[@]}"; do
+               [ -n "$flag" ] || continue
                case "$opt" in
                   --pass*)
-                     mpi_opt_str+="$flag "
+                     mpi_opts+=("$flag")
                      ;;
                   --ddt*|--map*)
-                     helper_opt_str+="$flag "
+                     helper_opts+=("$flag")
                      ;;
                esac
             done
-            i=$((i+1))
             ;;
          *)
             # everything else -- print an error and exit
@@ -267,6 +239,19 @@ parse_mpi_opts () {
             ;;
       esac
    done
+}
+
+# print a command line for the log, quoting only the words that need it
+show_cmd () {
+   local w out="" plain='^[-A-Za-z0-9_./:=,+^@%]+$'
+   for w in "$@"; do
+      if [[ "$w" =~ $plain ]]; then
+         out+="$w "
+      else
+         out+="$(printf '%q' "$w") "
+      fi
+   done
+   echo "${out% }"
 }
 
 # true when running on a Casper node (RoCE network)
@@ -312,15 +297,10 @@ write_report () {
 # base directory of this script
 BASEDIR=$(dirname -- "$( readlink -f -- "${BASH_SOURCE[0]}"; )")
 
-# "mpibind -- ./app" is the same as "mpibind ./app"
-if [ "$1" == "--" ]; then
-   shift
-fi
-
 # determine if we have arguments to parse and pass to the underlying MPI library
 # (prints usage and exits for --help, and exits 2 for an unrecognized option)
-arg_mode "$*"
-if [[ -z "${exec_line// /}" ]]; then
+arg_mode "$@"
+if [ ${#exec_args[@]} -eq 0 ] || [ -z "${exec_args[0]}" ]; then
    echo "mpibind: error: no program to run" >&2
    usage 2 >&2
 fi
@@ -345,27 +325,36 @@ chunks=$(echo $select_line | awk '{split($0,a,"+")} END {for (elem in a) {print 
 # Casper RoCE: Open MPI jobs can hang in the UCX UD transport. Use the UCX PML
 # without its async progress thread, and disable UCC collectives.
 # gpu_bind also sets UCX_TLS for these jobs.
-mpi_site_opts=""
+mpi_site_opts=()
 if [ "$LMOD_FAMILY_MPI" == "openmpi" ] && on_casper; then
-   mpi_site_opts="--mca pml ucx --mca pml_ucx_async_progress 0 --mca coll ^ucc "
+   mpi_site_opts=(--mca pml ucx --mca pml_ucx_async_progress 0 --mca coll ^ucc)
 fi
 
 if [ -n "$launch_helper" ]; then
-   mpicmd="$launch_helper $helper_opt_str mpiexec $mpi_opt_str"
+   mpicmd=("$launch_helper" "${helper_opts[@]}" mpiexec "${mpi_opts[@]}")
 else
-   mpicmd="mpiexec $mpi_site_opts$mpi_opt_str"
+   mpicmd=(mpiexec "${mpi_site_opts[@]}" "${mpi_opts[@]}")
 fi
 
-# build one MPMD segment per chunk; any malformed chunk stops here, before launch
+# build one MPMD segment per chunk, separated by ":"; any malformed chunk
+# stops here, before launch
+uses_gpus=0
+nseg=0
 for c in $chunks; do
-   args=$(parse_chunk "$c") || exit 1
+   parse_chunk "$c" || exit 1
    style=$(mpibind_style "$c")
-   if [[ "$style" == */gpu_bind && "$LMOD_FAMILY_MPI" == "intel-mpi" ]]; then
-      die "GPU binding is not supported with intel-mpi (chunk '$c')"
+   if [[ "$style" == */gpu_bind ]]; then
+      if [ "$LMOD_FAMILY_MPI" == "intel-mpi" ]; then
+         die "GPU binding is not supported with intel-mpi (chunk '$c')"
+      fi
+      uses_gpus=1
    fi
-   mpicmd+="$args$style $exec_line : "
+   if [ $nseg -gt 0 ]; then
+      mpicmd+=(:)
+   fi
+   mpicmd+=("${chunk_args[@]}" "$style" "${exec_args[@]}")
+   nseg=$((nseg+1))
 done
-mpicmd=$(echo "$mpicmd" | sed "s/: $//")
 
 if [ -n "$launch_helper" ] && ! which $launch_helper >& /dev/null; then
    module load linaro-forge 2> /dev/null
@@ -413,21 +402,21 @@ if [ $enable_logs -eq 1 ]; then
    done
    echo "-- -- -- --"     >> "$tmp_logdir/logfile"
    echo "MPI exec line:"  >> "$tmp_logdir/logfile"
-   echo "  $mpicmd"       >> "$tmp_logdir/logfile"
+   echo "  $(show_cmd "${mpicmd[@]}")" >> "$tmp_logdir/logfile"
    echo "-- -- -- --"     >> "$tmp_logdir/logfile"
    echo "Binding Report:" >> "$tmp_logdir/logfile"
 fi
 
 # if debugging/profiling on GPUs, set CUDA_DEBUGGER_SOFTWARE_PREEMPTION=1
 if [[ "$launch_helper" == "map" || "$launch_helper" == "ddt" ]]; then
-   if [[ "$mpicmd" == *"gpu_bind"* ]]; then
+   if [ $uses_gpus -eq 1 ]; then
       echo "mpibind: enabling CUDA_DEBUGGER_SOFTWARE_PREEMPTION for GPU debugging/profiling" >&2
       export CUDA_DEBUGGER_SOFTWARE_PREEMPTION=1
    fi
 fi
 
 # execute the mpiexec command, saving its exit status for the caller
-$mpicmd
+"${mpicmd[@]}"
 mpi_status=$?
 
 # collect the binding report; a report that cannot be written never changes the status
