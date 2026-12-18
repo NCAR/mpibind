@@ -44,7 +44,7 @@ that stops occurring fails the run too; regenerate with
   | `casper-v100-8` | casper08, 2x18 cores, 2 NUMA, 8 V100 | whole node |
   | `casper-v100-4-shared` | casper29, 4 cores and 2 of 4 V100 | shared |
   | `casper-htc` | crhtc65, 1x64 cores, 1 NUMA | shared, 8 cores |
-  | `casper-v100-4` | synthetic until a whole-node capture runs | whole node |
+  | `casper-v100-4` | casper25, 2x18 cores, 2 NUMA, 4 V100 | whole node |
   | `interleaved` | synthetic: GPUs sharing a NUMA node are not adjacent | whole node |
 
   Synthetic ones come from `fixtures/make-synthetic.py`. In a shared allocation the
