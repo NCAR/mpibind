@@ -11,18 +11,15 @@ test_d1_spaces_globs_empty_args () {
   mpibind_run "$SEL" cray-mpich 2 ./app "two words" 'zz*' ""
   assert_contains "$ARGV" "[./app][two words][zz*][]"
 }
-xfail test_d2_app_args_with_double_dash "M3: arguments after a second ' -- ' are dropped"
 test_d2_app_args_with_double_dash () {
   mpibind_run "$SEL" cray-mpich 2 --label -- ./app -- foo bar
   assert_contains "$ARGV" "[./app][--][foo][bar]"
 }
-xfail test_d3_leading_double_dash "M5: 'mpibind -- ./app' fails with unrecognized option"
 test_d3_leading_double_dash () {
   mpibind_run "$SEL" cray-mpich 2 -- ./app
   assert_status 0 "$STATUS"
   assert_contains "$ARGV" "[D/cpu_bind][./app]"
 }
-xfail test_d4_no_program "M5: launches cpu_bind with nothing to run"
 test_d4_no_program () {
   mpibind_run "$SEL" cray-mpich 2
   assert_ne 0 "$STATUS"
@@ -39,4 +36,10 @@ test_d6_gpu_bind_quotes_args () {
   use_fixture derecho-gpu; export enable_logs=0
   local out; out=$(bind_one gpu_bind cray-mpich 0 1 "a b" "")
   assert_contains "$out" "args=[a b][]"
+}
+test_d7_trailing_double_dash_does_not_hang () {
+  # the old " -- " splitter looped forever when the arguments ended in " --"
+  mpibind_run "$SEL" cray-mpich 2 --label -- ./app --
+  assert_status 0 "$STATUS"
+  assert_contains "$ARGV" "[D/cpu_bind][./app][--]"
 }
