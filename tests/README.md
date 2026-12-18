@@ -27,8 +27,9 @@ that stops occurring fails the run too; regenerate with
 
 - `run.sh` runs each `test_*` function from `t_*.sh` in a clean environment
   (`env -i`) with `tests/fakes` first on `PATH`, in its own scratch directory.
-- `fakes/` stand in for `mpiexec`, `numactl`, `nvidia-smi`, `lscpu`, `hostname`,
+- `fakes/` stand in for `mpiexec`, `numactl`, `nvidia-smi`, `hostname`,
   `ddt`/`map`, plus `report`, an application that prints its binding and arguments.
+  The fake `lscpu` always fails: the scripts read the CPU topology from sysfs.
   The fake `mpiexec` either records its argv (default) or, with
   `FAKE_MPI_MODE=spawn`, runs every rank with the MPI rank variables set.
 - `fixtures/<node>/` hold the command output the fakes replay. Most are captured on
@@ -52,10 +53,15 @@ that stops occurring fails the run too; regenerate with
   device cgroup hides the other GPUs: `nvidia-smi` numbers the allocated ones from 0,
   while `/proc/driver/nvidia/gpus` still lists them all. `FAKE_GPUS` models that.
   AMD fixtures carry the KFD topology (`kfd/nodes/<n>/{gpu_id,properties}`) and
-  every GPU fixture a sysfs PCI tree (`pci_devices/<bus>/numa_node`). Casper's
+  every GPU fixture a sysfs PCI tree (`pci_devices/<bus>/numa_node`). The CPU
+  topology the scripts read from `/sys/devices/system` is built from each fixture's
+  captured `lscpu_p.out` by `fixtures/make-sysfs.py`, once per fixture per run
+  (`use_sysfs` in `lib.sh`); test F15 checks the sysfs reader against the real
+  `lscpu` on the machine running the tests. Casper's
   `amdgpu` queue requires `ngpus=4`, so AMD nodes are never shared by GPU.
-- One test seam in the scripts: `gpu_bind` reads `MPIBIND_TEST_GPU_DIR` in place of
-  `/proc/driver/nvidia/gpus` when it is set.
+- Test seams in the scripts: `gpu_bind` reads `MPIBIND_TEST_GPU_DIR` in place of
+  `/proc/driver/nvidia/gpus`, and both binders read `MPIBIND_TEST_SYS_DIR` in place
+  of `/sys/devices/system`, when they are set.
 
 ## Files
 
