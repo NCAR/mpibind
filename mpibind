@@ -73,51 +73,54 @@ warn () {
    echo "mpibind: warning: $*" >&2
 }
 
-# Parse a chunk of the PBS select line into the array chunk_args (the mpiexec
-# arguments for that chunk). A malformed chunk prints an error and returns 1.
+# Parse one chunk of the PBS select line ("N:key=val:key=val...") and set
+#   chunk_args  the mpiexec arguments for the chunk (array)
+#   chunk_bind  the bind script for it: gpu_bind if ngpus > 0, else cpu_bind
+# Keys are matched exactly. mpiprocs and ompthreads default to 1: PBS does not
+# write a default mpiprocs into PBS_SELECT, and one bound rank per node is
+# better than a rank free to float between CPUs. A malformed chunk prints an
+# error and returns 1.
 parse_chunk () {
-   chunk=$1
-   if [[ ! "$chunk" =~ ^[0-9]+: ]]; then
+   local chunk=$1 field nodes ranks threads gpus
+   local -A kv=()
+   local -a fields
+   if [[ ! "$chunk" =~ ^[0-9]+(:|$) ]]; then
       echo "mpibind: error: select chunk '$chunk' does not start with a node count" >&2
       return 1
    fi
-   if [[ ! "$chunk" =~ (^|:)mpiprocs=[0-9]+(:|$) ]]; then
-      echo "mpibind: error: select chunk '$chunk' has no mpiprocs=N; add it to the select line" >&2
-      return 1
-   fi
-   nodes_in_chunk=$(echo $chunk | sed "s/^\([0-9]\+\).*/\1/")
-   mpi_per_node=$(echo $chunk | sed "s/.*mpiprocs=\([0-9]\+\).*/\1/")
-   if [[ $(echo $chunk | grep ompthreads) ]]; then
-      omp_per_node=$(echo $chunk | sed "s/.*ompthreads=\([0-9]\+\).*/\1/")
-   else
-      omp_per_node=1
-   fi
-   tot_mpi=$((nodes_in_chunk*mpi_per_node))
+   IFS=: read -r -a fields <<< "$chunk"
+   nodes=${fields[0]}
+   for field in "${fields[@]:1}"; do
+      if [[ "$field" == *=* ]]; then
+         kv[${field%%=*}]=${field#*=}
+      fi
+   done
+   ranks=${kv[mpiprocs]:-1}
+   threads=${kv[ompthreads]:-1}
+   gpus=${kv[ngpus]:-0}
+   for field in mpiprocs ompthreads ngpus; do
+      if [ -n "${kv[$field]+set}" ] && [[ ! "${kv[$field]}" =~ ^[0-9]+$ ]]; then
+         echo "mpibind: error: select chunk '$chunk': $field must be a whole number" >&2
+         return 1
+      fi
+   done
+   # base 10, so that a leading zero is not read as octal
+   nodes=$((10#$nodes)); ranks=$((10#$ranks)); threads=$((10#$threads)); gpus=$((10#$gpus))
    case "$LMOD_FAMILY_MPI" in
       cray-mpich)
-         chunk_args=(-n "$tot_mpi" -ppn "$mpi_per_node" --cpu-bind none -env "OMP_NUM_THREADS=$omp_per_node") ;;
+         chunk_args=(-n "$((nodes*ranks))" -ppn "$ranks" --cpu-bind none -env "OMP_NUM_THREADS=$threads") ;;
       openmpi)
-         chunk_args=(-np "$tot_mpi" --map-by "ppr:$mpi_per_node:node" --bind-to none --oversubscribe -x "OMP_NUM_THREADS=$omp_per_node" -x TMPDIR) ;;
+         chunk_args=(-np "$((nodes*ranks))" --map-by "ppr:$ranks:node" --bind-to none --oversubscribe -x "OMP_NUM_THREADS=$threads" -x TMPDIR) ;;
       intel-mpi)
-         chunk_args=(-n "$tot_mpi" -ppn "$mpi_per_node" -genvall -genv I_MPI_PIN=no -genv "OMP_NUM_THREADS=$omp_per_node") ;;
+         chunk_args=(-n "$((nodes*ranks))" -ppn "$ranks" -genvall -genv I_MPI_PIN=no -genv "OMP_NUM_THREADS=$threads") ;;
       *)
          echo "mpibind: error: unsupported MPI library '$LMOD_FAMILY_MPI'" >&2
          return 1 ;;
    esac
-}
-
-# determine if we are binding to cpus or gpus
-mpibind_style () {
-   chunk=$1
-   if [[ $(echo $chunk | grep ngpus) ]]; then
-      gpus_per_node=$(echo $chunk | sed "s/.*ngpus=\([0-9]\+\).*/\1/")
-      if [ "$gpus_per_node" -gt "0" ]; then
-         printf "%s" "$BASEDIR/gpu_bind"
-      else
-         printf "%s" "$BASEDIR/cpu_bind"
-      fi
+   if [ "$gpus" -gt 0 ]; then
+      chunk_bind=$BASEDIR/gpu_bind
    else
-      printf "%s" "$BASEDIR/cpu_bind"
+      chunk_bind=$BASEDIR/cpu_bind
    fi
 }
 
@@ -318,9 +321,11 @@ case "$LMOD_FAMILY_MPI" in
 esac
 
 # generate the full mpiexec command based on the PBS select line and the MPI library
-select_line=$PBS_SELECT
-
-chunks=$(echo $select_line | awk '{split($0,a,"+")} END {for (elem in a) {print a[elem] } }')
+# chunks in PBS order, which is the order of the ranks in PBS_NODEFILE
+IFS=+ read -r -a chunks <<< "$PBS_SELECT"
+if [[ "$PBS_SELECT" == *+ ]]; then
+   chunks+=("")   # read drops a trailing empty field
+fi
 
 # Casper RoCE: Open MPI jobs can hang in the UCX UD transport. Use the UCX PML
 # without its async progress thread, and disable UCC collectives.
@@ -340,10 +345,10 @@ fi
 # stops here, before launch
 uses_gpus=0
 nseg=0
-for c in $chunks; do
+for c in "${chunks[@]}"; do
+   [ -n "$c" ] || die "PBS_SELECT ($PBS_SELECT) has an empty chunk"
    parse_chunk "$c" || exit 1
-   style=$(mpibind_style "$c")
-   if [[ "$style" == */gpu_bind ]]; then
+   if [[ "$chunk_bind" == */gpu_bind ]]; then
       if [ "$LMOD_FAMILY_MPI" == "intel-mpi" ]; then
          die "GPU binding is not supported with intel-mpi (chunk '$c')"
       fi
@@ -352,7 +357,7 @@ for c in $chunks; do
    if [ $nseg -gt 0 ]; then
       mpicmd+=(:)
    fi
-   mpicmd+=("${chunk_args[@]}" "$style" "${exec_args[@]}")
+   mpicmd+=("${chunk_args[@]}" "$chunk_bind" "${exec_args[@]}")
    nseg=$((nseg+1))
 done
 
@@ -397,7 +402,7 @@ if [ $enable_logs -eq 1 ]; then
 fi
 
 if [ $enable_logs -eq 1 ]; then
-   for c in $chunks; do
+   for c in "${chunks[@]}"; do
       echo "  $c" >> "$tmp_logdir/logfile"
    done
    echo "-- -- -- --"     >> "$tmp_logdir/logfile"

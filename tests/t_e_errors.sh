@@ -30,10 +30,13 @@ test_e3_pbs_select_unset () {
   assert_eq "<mpiexec not run>" "$ARGV"
 }
 test_e3_chunk_without_mpiprocs () {
-  mpibind_run "1:ncpus=4" cray-mpich 2 ./app
-  # either a clear error, or a defined default; never a launch without -n
-  if [ "$ARGV" != "<mpiexec not run>" ]; then assert_contains "$ARGV" "[-n]"; fi
+  # defaults to one rank per node (decided 2026-12-17), so that rank is still bound
+  mpibind_run "2:ncpus=4" cray-mpich 2 ./app
+  assert_status 0 "$STATUS"
+  assert_eq "-n 2 -ppn 1 --cpu-bind none -env OMP_NUM_THREADS=1 D/cpu_bind ./app" "$ARGS"
   assert_not_contains "$OUT" "syntax error"
+  mpibind_run "1:ncpus=4:mpiprocs=2+1:ncpus=64:ngpus=4" cray-mpich 3 ./app
+  assert_contains "$ARGS" ": -n 1 -ppn 1 --cpu-bind none -env OMP_NUM_THREADS=1 D/gpu_bind ./app" "MPMD"
 }
 test_e4_unwritable_tmpdir_still_runs () {
   use_fixture derecho-cpu
@@ -91,9 +94,9 @@ test_e8_errors_on_stderr () {
   assert_status 1 "$STATUS" "unsupported MPI"
   assert_eq "" "$SOUT" "stdout"
   assert_contains "$SERR" "cray-mpich, openmpi and intel-mpi"
-  mpibind_split "1:ncpus=4" cray-mpich ./app
-  assert_status 1 "$STATUS" "chunk without mpiprocs"
-  assert_contains "$SERR" "'1:ncpus=4' has no mpiprocs=N"
+  mpibind_split "ncpus=4:mpiprocs=2" cray-mpich ./app
+  assert_status 1 "$STATUS" "chunk without a node count"
+  assert_contains "$SERR" "'ncpus=4:mpiprocs=2' does not start with a node count"
   [ ! -f "$TW/argv" ] || fail "mpiexec ran"
 }
 test_e8_no_program_is_a_usage_error () {
@@ -111,7 +114,7 @@ test_e8_help_outside_a_job () {
   assert_contains "$OUT" "Supported options"
 }
 test_e8_bad_chunk_in_mpmd_stops_launch () {
-  mpibind_run "1:ncpus=4:mpiprocs=2+1:ncpus=4" cray-mpich 2 ./app
+  mpibind_run "1:ncpus=4:mpiprocs=2+1:ncpus=4:mpiprocs=x" cray-mpich 2 ./app
   assert_status 1 "$STATUS"
   assert_eq "<mpiexec not run>" "$ARGV"
   assert_eq 0 "$(tmpdirs_left)" "temporary directory left behind"
