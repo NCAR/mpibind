@@ -1,0 +1,6 @@
+fixture=casper-v100-4-shared host=casper29 date=2026-12-17T16:05:33-07:00
+PBS_JOBID=7223055.casper-pbs
+PBS_SELECT=1:ncpus=4:mem=20gb:ngpus=2:gpu_type=v100_4way:ompthreads=1:Qlist=nvgpu:os=opensuse15
+CUDA_VISIBLE_DEVICES=GPU-3b6f1579-5e12-53c5-4711-b8ffe446b065,GPU-5f4460fc-ee6b-3ee4-cac1-6ef532c21933
+Cpus_allowed_list:	18-21
+Mems_allowed_list:	0-1

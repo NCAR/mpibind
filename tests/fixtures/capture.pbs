@@ -1,0 +1,33 @@
+#!/bin/bash
+#PBS -N mpibind-capture
+#PBS -l walltime=00:05:00
+#PBS -k eod
+#PBS -j oe
+# Read-only topology capture for mpibind test fixtures; import the result with
+# import-capture.sh. Example (Casper V100 node, from Derecho):
+#   qsub -A ACCOUNT -q casper@casper-pbs -v FIXTURE=casper-v100-4,CAPTURE_ROOT=$PWD/captures \
+#        -o captures/casper-v100-4.log -l select=1:ncpus=36:mem=300gb:ngpus=4:gpu_type=v100_4way capture.pbs
+export TMPDIR=/glade/derecho/scratch/$USER/tmp; mkdir -p "$TMPDIR"
+out=$CAPTURE_ROOT/$FIXTURE; mkdir -p "$out"; cd "$out" || exit 1
+{ echo "fixture=$FIXTURE host=$(hostname) date=$(date -Is)"
+  echo "PBS_JOBID=$PBS_JOBID"; echo "PBS_SELECT=$PBS_SELECT"
+  echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES-unset}"
+  grep -E 'Cpus_allowed_list|Mems_allowed_list' /proc/self/status; } > meta.txt
+lscpu > lscpu.out
+lscpu -p=CPU,CORE,SOCKET,NODE > lscpu_p.out
+numactl -s > numactl_s.out
+numactl -H > numactl_H.out
+if [ -d /proc/driver/nvidia/gpus ]; then ls /proc/driver/nvidia/gpus > proc_nvidia_gpus.list; fi
+# nvidia-smi is installed on CPU nodes too, where it fails; record the failure only
+if nvidia-smi -L > nvidia-smi_L.out 2>&1; then
+  nvidia-smi topo -m > topo_m.out 2>&1
+  nvidia-smi --query-gpu=index,uuid,pci.bus_id --format=csv,noheader > query_gpu.csv
+  while IFS=', ' read -r idx uuid bus; do
+    nvidia-smi topo -i "$idx" -C > "topo_i_$idx.out" 2>&1
+    sys=/sys/bus/pci/devices/$(echo "${bus#0000}" | tr 'A-F' 'a-f')
+    echo "$idx $bus numa_node=$(cat $sys/numa_node 2>&1) local_cpulist=$(cat $sys/local_cpulist 2>&1)"
+  done < query_gpu.csv > gpu_sysfs.txt
+  # the older gpu_bind used per-core affinity; keep a few samples of that format
+  for c in 0 1 $(( $(nproc --all) / 2 )); do nvidia-smi topo -c "$c" > "topo_c_$c.out" 2>&1; done
+fi
+ls -l

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the synthetic topology fixtures used until Step 2 captures real ones.
+"""Generate the synthetic topology fixtures that have no real capture.
+
+The other fixtures were captured on real nodes with capture.pbs and imported
+with import-capture.sh. casper-v100-4 is synthetic until a whole-node capture
+runs; interleaved is a layout no NCAR node has.
 
 Each fixture directory holds the files the fakes in tests/fakes read:
   lscpu.out, physcpubind, numactl_H.out          (CPU side)
@@ -12,10 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # name: sockets, cores/socket, threads/core, numa nodes, gpu -> numa node
 FIXTURES = {
-    "derecho-cpu":   (2, 64, 2, 8, []),
-    "derecho-gpu":   (1, 64, 2, 4, [3, 2, 1, 0]),
     "casper-v100-4": (2, 18, 2, 2, [0, 0, 1, 1]),
-    "casper-v100-8": (2, 18, 2, 2, [0, 0, 0, 0, 1, 1, 1, 1]),
     # GPUs that share a NUMA node do not have adjacent indices (review finding G9)
     "interleaved":   (2, 8, 1, 2, [0, 1, 0, 1]),
 }

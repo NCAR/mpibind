@@ -1,19 +1,22 @@
 #!/bin/bash
 # Fake nvidia-smi, driven by fixture files in $FAKE_HW.
-#   -L                 nvidia-smi_L.out, filtered to $FAKE_GPUS (space separated indices) if set
+#   -L                 nvidia-smi_L.out
 #   topo -i G -C       topo_i_G.out ($FAKE_NO_TOPO=1 prints the header only)
+# $FAKE_GPUS (space separated whole-node indices) models a shared allocation the
+# way the device cgroup presents it: only those GPUs are listed, renumbered from 0,
+# and topo -i takes the new index (seen on a real shared Casper V100 node).
 # Every call is appended to $FAKE_SMI_LOG if set.
 [ -n "$FAKE_SMI_LOG" ] && echo "nvidia-smi $*" >> "$FAKE_SMI_LOG"
 if [ "$1" = "-L" ]; then
   if [ -n "$FAKE_GPUS" ]; then
-    for g in $FAKE_GPUS; do grep "^GPU $g:" "$FAKE_HW/nvidia-smi_L.out"; done
+    i=0; for g in $FAKE_GPUS; do sed -n "s/^GPU $g:/GPU $i:/p" "$FAKE_HW/nvidia-smi_L.out"; i=$((i+1)); done
   else
     cat "$FAKE_HW/nvidia-smi_L.out"
   fi
   exit 0
 fi
 if [ "$1" = "topo" ] && [ "$2" = "-i" ] && [ "$4" = "-C" ]; then
-  if [ -n "$FAKE_NO_TOPO" ]; then echo "NUMA IDs of closest CPU:"; else cat "$FAKE_HW/topo_i_$3.out"; fi
+  if [ -n "$FAKE_NO_TOPO" ]; then echo "NUMA IDs of closest CPU:"; else g=$3; [ -n "$FAKE_GPUS" ] && { a=($FAKE_GPUS); g=${a[$3]}; }; cat "$FAKE_HW/topo_i_$g.out"; fi
   exit 0
 fi
 echo "fake nvidia-smi: unsupported args: $*" >&2

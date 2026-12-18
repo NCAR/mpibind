@@ -1,0 +1,6 @@
+fixture=derecho-gpu host=deg0075 date=2026-12-17T16:05:46-07:00
+PBS_JOBID=8577038.desched1
+PBS_SELECT=1:ncpus=64:mem=487gb:ngpus=4:ompthreads=1:Qlist=a100
+CUDA_VISIBLE_DEVICES=GPU-087c285d-81f4-8298-4941-79302e46f3e2,GPU-43d0d294-1e99-2bf0-5ce6-f806fe0f3fed,GPU-e5342b55-89b4-7646-5486-901abec748fb,GPU-22261884-a780-b1e9-1c7c-fd505aa7f1c9
+Cpus_allowed_list:	0-127
+Mems_allowed_list:	0-3

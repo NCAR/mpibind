@@ -1,0 +1,6 @@
+fixture=casper-htc host=crhtc65 date=2026-12-17T16:05:33-07:00
+PBS_JOBID=7223051.casper-pbs
+PBS_SELECT=1:ncpus=8:mem=16gb:ompthreads=1:Qlist=htc:os=opensuse15
+CUDA_VISIBLE_DEVICES=unset
+Cpus_allowed_list:	28-35
+Mems_allowed_list:	0

@@ -1,0 +1,6 @@
+fixture=casper-a100 host=casper44 date=2026-12-17T16:05:35-07:00
+PBS_JOBID=7223054.casper-pbs
+PBS_SELECT=1:ncpus=128:mem=300gb:ngpus=4:gpu_type=a100_80gb:ompthreads=1:Qlist=nvgpu:os=opensuse15
+CUDA_VISIBLE_DEVICES=GPU-8f5eee06-d1ae-bace-6c18-e7813353e500,GPU-7bb4b07d-0a41-1acf-3ec7-d6c2c292c8ee,GPU-d58548c4-c53e-2f91-7795-c918aef5e804,GPU-3fa57aeb-f8c9-c8fe-6981-677b7f3f3da7
+Cpus_allowed_list:	0-127
+Mems_allowed_list:	0-1

@@ -1,0 +1,6 @@
+fixture=derecho-cpu host=dec0289 date=2026-12-17T16:05:33-07:00
+PBS_JOBID=8577037.desched1
+PBS_SELECT=1:ncpus=128:mem=235gb:ompthreads=1:Qlist=cpu:ngpus=0
+CUDA_VISIBLE_DEVICES=unset
+Cpus_allowed_list:	0-255
+Mems_allowed_list:	0-7
