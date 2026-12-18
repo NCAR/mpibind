@@ -5,8 +5,23 @@
 # $FAKE_GPUS (space separated whole-node indices) models a shared allocation the
 # way the device cgroup presents it: only those GPUs are listed, renumbered from 0,
 # and topo -i takes the new index (seen on a real shared Casper V100 node).
+#   --query-gpu=index,uuid,pci.bus_id,compute_mode --format=csv,noheader
+#                      query_gpu.csv plus ", $FAKE_COMPUTE_MODE" (default Default)
+# $FAKE_SMI_FAIL=1 fails every call, as nvidia-smi does on a CPU node.
 # Every call is appended to $FAKE_SMI_LOG if set.
 [ -n "$FAKE_SMI_LOG" ] && echo "nvidia-smi $*" >> "$FAKE_SMI_LOG"
+if [ -n "$FAKE_SMI_FAIL" ]; then
+  echo "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver." >&2
+  exit 9
+fi
+if [ "$1" = "--query-gpu=index,uuid,pci.bus_id,compute_mode" ] && [ "$2" = "--format=csv,noheader" ]; then
+  if [ -n "$FAKE_GPUS" ]; then
+    i=0; for g in $FAKE_GPUS; do sed -n "s/^$g, /$i, /p" "$FAKE_HW/query_gpu.csv"; i=$((i+1)); done
+  else
+    cat "$FAKE_HW/query_gpu.csv"
+  fi | sed "s/\$/, ${FAKE_COMPUTE_MODE:-Default}/"
+  exit 0
+fi
 if [ "$1" = "-L" ]; then
   if [ -n "$FAKE_GPUS" ]; then
     i=0; for g in $FAKE_GPUS; do sed -n "s/^GPU $g:/GPU $i:/p" "$FAKE_HW/nvidia-smi_L.out"; i=$((i+1)); done
