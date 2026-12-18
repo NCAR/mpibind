@@ -108,4 +108,4 @@ if [ $enable_logs -eq 1 ]; then
   echo "rank: $grank, cores: ${local_core}, CUDA DEVICE: $CUDA_VISIBLE_DEVICES, UUID: $MPIBIND_GPU_UUID" > $tmp_logdir/rankinfo.$grank
 fi
 
-exec numactl -C "$local_core" $*
+exec numactl -C "$local_core" "$@"
