@@ -1,13 +1,13 @@
 #!/bin/bash
 
 #----------- Function declarations ----------------#
-# print usage message and exit
+# print usage message and exit with status $1 (default 0)
 usage () {
    echo "mpibind: an mpiexec wrapper that performs binding of MPI processes and"
    echo "         OpenMP threads for CPU and GPU based codes. Rank and thread layout"
    echo "         info is taken from the PBS select line and translated to appropriate"
    echo "         options for the underlying MPI library. Supported MPI libraries are"
-   echo "         cray-mpich, openmpi, and intel-mpi."
+   echo "         cray-mpich, openmpi, and intel-mpi (CPU jobs only)."
    echo ""
    echo " Two modes of operation are supported:"
    echo ""
@@ -48,24 +48,44 @@ usage () {
    echo ""
    echo "   --map: launch bound application with the MAP profiler"
    echo ""
-   echo "   --map-flags=\"flags\": pass flags through to DDT (see --pass-flags for syntax)"
+   echo "   --map-flags=\"flags\": pass flags through to MAP (see --pass-flags for syntax)"
    echo ""
    echo "   --map-connect: shorthand for --map --map-flags=\"--connect\""
    echo ""
    echo "   --map-profile: shorthand for --map --map-flags=\"--profile\""
    echo ""
-   echo "   --pass-flags=\"flags\": pass arbitratry MPI flags through to the underlying"
+   echo "   --pass-flags=\"flags\": pass arbitrary MPI flags through to the underlying"
    echo "                         mpiexec command with no translation. Multiple flags"
    echo "                         can be passed as a comma separated list. Supported"
    echo "                         option flags must be long options if they contain"
    echo "                         arguments (e.g. --opt=val). Short options are supported"
    echo "                         if they do not contain arguments (e.g. -V)."
-   exit 0
+   exit "${1:-0}"
 }
 
-# Parse a chunk of the PBS select line and return the mpiexec arguments
+# print an error and exit; the EXIT trap removes the temporary directory
+die () {
+   echo "mpibind: error: $*" >&2
+   exit 1
+}
+
+warn () {
+   echo "mpibind: warning: $*" >&2
+}
+
+# Parse a chunk of the PBS select line and print the mpiexec arguments.
+# A malformed chunk prints an error and returns 1: callers run this in $( ),
+# where an exit would leave only the subshell, so they must check the status.
 parse_chunk () {
    chunk=$1
+   if [[ ! "$chunk" =~ ^[0-9]+: ]]; then
+      echo "mpibind: error: select chunk '$chunk' does not start with a node count" >&2
+      return 1
+   fi
+   if [[ ! "$chunk" =~ (^|:)mpiprocs=[0-9]+(:|$) ]]; then
+      echo "mpibind: error: select chunk '$chunk' has no mpiprocs=N; add it to the select line" >&2
+      return 1
+   fi
    nodes_in_chunk=$(echo $chunk | sed "s/^\([0-9]\+\).*/\1/")
    mpi_per_node=$(echo $chunk | sed "s/.*mpiprocs=\([0-9]\+\).*/\1/")
    if [[ $(echo $chunk | grep ompthreads) ]]; then
@@ -74,16 +94,17 @@ parse_chunk () {
       omp_per_node=1
    fi
    tot_mpi=$((nodes_in_chunk*mpi_per_node))
-   if [ $LMOD_FAMILY_MPI == "cray-mpich" ]; then
-      printf "%s" "-n $tot_mpi -ppn $mpi_per_node --cpu-bind none -env OMP_NUM_THREADS=$omp_per_node "
-   elif [ $LMOD_FAMILY_MPI == "openmpi" ]; then
-      printf "%s" "-np $tot_mpi --map-by ppr:$mpi_per_node:node --bind-to none --oversubscribe -x OMP_NUM_THREADS=$omp_per_node -x TMPDIR "
-   elif [ $LMOD_FAMILY_MPI == "intel-mpi" ]; then
-      printf "%s" "-n $tot_mpi -ppn $mpi_per_node -genvall -genv I_MPI_PIN=no -genv OMP_NUM_THREADS=$omp_per_node "
-   else
-      >&2 echo "Error: mpibind requires either cray-mpich or intel-mpi"
-      exit 1
-   fi
+   case "$LMOD_FAMILY_MPI" in
+      cray-mpich)
+         printf "%s" "-n $tot_mpi -ppn $mpi_per_node --cpu-bind none -env OMP_NUM_THREADS=$omp_per_node " ;;
+      openmpi)
+         printf "%s" "-np $tot_mpi --map-by ppr:$mpi_per_node:node --bind-to none --oversubscribe -x OMP_NUM_THREADS=$omp_per_node -x TMPDIR " ;;
+      intel-mpi)
+         printf "%s" "-n $tot_mpi -ppn $mpi_per_node -genvall -genv I_MPI_PIN=no -genv OMP_NUM_THREADS=$omp_per_node " ;;
+      *)
+         echo "mpibind: error: unsupported MPI library '$LMOD_FAMILY_MPI'" >&2
+         return 1 ;;
+   esac
 }
 
 # determine if we are binding to cpus or gpus
@@ -110,16 +131,18 @@ arg_mode () {
    fc="${argline:0:1}"
    if [ "$fc" == "-" ]; then
       mode="argparse"
-      # split out arguments intended for mpiexec from the exe
-      delimiter=" -- "
-      s=$argline$delimiter
-      declare -a arg_array=();
-      while [[ $s ]]; do
-         arg_array+=( "${s%%"$delimiter"*}" );
-         s=${s#*"$delimiter"};
-      done;
-      mpi_opt_line=${arg_array[0]}    # options to pass to the MPI library
-      exec_line=${arg_array[1]}       # executable and executable arguments
+      # split at the first " -- ": options for mpiexec before it, and the
+      # executable and its arguments (which may contain "--" too) after it
+      if [[ "$argline" == *" -- "* ]]; then
+         mpi_opt_line=${argline%%" -- "*}   # options to pass to the MPI library
+         exec_line=${argline#*" -- "}       # executable and executable arguments
+      elif [[ "$argline" == *" --" ]]; then
+         mpi_opt_line=${argline% --}        # options, then "--" and no program
+         exec_line=""
+      else
+         mpi_opt_line=$argline
+         exec_line=""
+      fi
       # split mpi_opt_line into an array of individual options
       delimiter=" "
       s=$mpi_opt_line$delimiter
@@ -144,13 +167,13 @@ arg_mode () {
 parse_mpi_opts () {
    # Array of MPI options that are recognized by mpibind and
    # can be translated between MPI libraries
-   declare -rA xlate_mpi_opt='(["--label","cray-mpich"]="--label"
-                               ["--label","openmpi"]="--output=tag"
-                               ["--label","intel-mpi"]="--prepend-rank"
-                               ["--line-buffer","cray-mpich"]="--line-buffer"
-                               ["--line-buffer","openmpi"]="--stream-buffering=1"
-                               ["--line-buffer","intel-mpi"]=""
-                               )'
+   declare -rA xlate_mpi_opt=(["--label","cray-mpich"]="--label"
+                              ["--label","openmpi"]="--output=tag"
+                              ["--label","intel-mpi"]="--prepend-rank"
+                              ["--line-buffer","cray-mpich"]="--line-buffer"
+                              ["--line-buffer","openmpi"]="--stream-buffering=1"
+                              ["--line-buffer","intel-mpi"]=""
+                              )
    # string of MPI options that will be passed to mpiexec
    mpi_opt_str=""
    local -n opt_arr=$1
@@ -239,8 +262,8 @@ parse_mpi_opts () {
             ;;
          *)
             # everything else -- print an error and exit
-            echo "unrecognized option: $opt"
-            exit 1
+            echo "mpibind: error: unrecognized option: $opt (see mpibind --help)" >&2
+            exit 2
             ;;
       esac
    done
@@ -253,46 +276,66 @@ on_casper () {
    [[ "$h" == *casper* || "$h" == *crhtc* ]]
 }
 
+# remove the temporary log directory; run from the EXIT trap
+cleanup () {
+   if [ -n "$tmp_logdir" ] && [ -d "$tmp_logdir" ]; then
+      rm -rf "$tmp_logdir"
+   fi
+}
+
+# on a signal, exit 128+N; the EXIT trap removes the temporary directory.
+# mpiexec runs in the foreground, so bash runs this trap once mpiexec has exited.
+# PBS (at walltime or qdel) and a terminal (Ctrl-C) signal every process in the
+# job or process group, so mpiexec gets the signal too and stops the ranks.
+on_signal () {
+   trap - "$1"
+   exit $((128 + $2))
+}
+
+# Copy the binding report to DIR without replacing an earlier report from the
+# same job (a second mpibind call gets mpibind.<job>.2.log). Prints the path.
+write_report () {
+   local dir=$1 base name n=1
+   base=$dir/mpibind.${PBS_JOBID%%.*}
+   name=$base.log
+   # noclobber makes the create atomic, so concurrent mpibind calls cannot collide
+   until (set -C; : > "$name") 2>/dev/null; do
+      [ -e "$name" ] && [ $n -lt 1000 ] || return 1
+      n=$((n+1)); name=$base.$n.log
+   done
+   cat "$tmp_logdir/logfile" > "$name" || return 1
+   echo "$name"
+}
+
 #----------- End of function declarations / Start of main script --------------#
 
-# base directory of this sctipt
+# base directory of this script
 BASEDIR=$(dirname -- "$( readlink -f -- "${BASH_SOURCE[0]}"; )")
 
-# check to see if PBS_NODEFILE is set
-# exit with an error, unless -h or --help is specified
-if [ -z "$PBS_NODEFILE" ]; then
-   if [[ "$1" == "-h" || "$1" == "--help" ]]; then
-      usage
-   fi
-   echo "Error: PBS_NODEFILE is not set. mpibind expects to be run in a PBS job."
-   exit 1
-fi
-
-# only write log files for small jobs (i.e. <= 32000 ranks)
-totranks=$(wc -l $PBS_NODEFILE | awk '{print $1}')
-if [ $totranks -le 32000 ]; then
-   export enable_logs=1
-else
-   export enable_logs=0
-fi
-
-if [ $enable_logs -eq 1 ]; then
-   # check if TMPDIR is set, if not set it to the the users scratch space
-   # and make sure it is created
-   if [ -z "$TMPDIR" ]; then
-      export TMPDIR=/glade/derecho/scratch/$USER/tmp
-   fi
-   mkdir -p $TMPDIR
-
-   # Create unique temporary logfiles, and export this variable
-   # so that it is accessible to the subprocesses cpu_bind and gpu_bind
-   export tmp_logdir=$(mktemp --tmpdir -d mpibind.tmpdir.XXXXXXXXXX)
-   logfile=mpibind.$(echo $PBS_JOBID | sed "s/\./ /g" | awk '{print $1}').log
-   rm -f $logfile
+# "mpibind -- ./app" is the same as "mpibind ./app"
+if [ "$1" == "--" ]; then
+   shift
 fi
 
 # determine if we have arguments to parse and pass to the underlying MPI library
+# (prints usage and exits for --help, and exits 2 for an unrecognized option)
 arg_mode "$*"
+if [[ -z "${exec_line// /}" ]]; then
+   echo "mpibind: error: no program to run" >&2
+   usage 2 >&2
+fi
+
+# everything below needs a PBS job and a supported MPI library
+if [ -z "$PBS_NODEFILE" ]; then
+   die "PBS_NODEFILE is not set. mpibind expects to be run in a PBS job."
+fi
+[ -r "$PBS_NODEFILE" ] || die "cannot read PBS_NODEFILE ($PBS_NODEFILE)"
+[ -n "$PBS_SELECT" ] || die "PBS_SELECT is not set. mpibind expects to be run in a PBS job."
+case "$LMOD_FAMILY_MPI" in
+   cray-mpich|openmpi|intel-mpi) ;;
+   "") die "no MPI library is loaded; mpibind supports cray-mpich, openmpi and intel-mpi" ;;
+   *)  die "unsupported MPI library '$LMOD_FAMILY_MPI'; mpibind supports cray-mpich, openmpi and intel-mpi" ;;
+esac
 
 # generate the full mpiexec command based on the PBS select line and the MPI library
 select_line=$PBS_SELECT
@@ -308,40 +351,77 @@ if [ "$LMOD_FAMILY_MPI" == "openmpi" ] && on_casper; then
 fi
 
 if [ -n "$launch_helper" ]; then
-   if ! which $launch_helper >& /dev/null; then
-       module load linaro-forge 2> /dev/null
-       forge_ver=$(ml 2>&1 | egrep -o "linaro-forge\/.+")
-       echo "Warning: $launch_helper not in PATH. Loading the default linaro-forge module ($forge_ver)."
-   fi
    mpicmd="$launch_helper $helper_opt_str mpiexec $mpi_opt_str"
 else
    mpicmd="mpiexec $mpi_site_opts$mpi_opt_str"
 fi
 
-if [ $enable_logs -eq 1 ]; then
-   echo "Chunk info" > $tmp_logdir/logfile
-fi
+# build one MPMD segment per chunk; any malformed chunk stops here, before launch
 for c in $chunks; do
-   if [ $enable_logs -eq 1 ]; then
-      echo "  $c" >> $tmp_logdir/logfile
+   args=$(parse_chunk "$c") || exit 1
+   style=$(mpibind_style "$c")
+   if [[ "$style" == */gpu_bind && "$LMOD_FAMILY_MPI" == "intel-mpi" ]]; then
+      die "GPU binding is not supported with intel-mpi (chunk '$c')"
    fi
-   mpicmd+=$(parse_chunk $c)
-   mpicmd+=$(mpibind_style $c)
-   mpicmd+=" $exec_line : "
+   mpicmd+="$args$style $exec_line : "
 done
 mpicmd=$(echo "$mpicmd" | sed "s/: $//")
+
+if [ -n "$launch_helper" ] && ! which $launch_helper >& /dev/null; then
+   module load linaro-forge 2> /dev/null
+   forge_ver=$(ml 2>&1 | grep -Eo "linaro-forge/.+")
+   warn "$launch_helper not in PATH. Loading the default linaro-forge module ($forge_ver)."
+fi
+
+trap cleanup EXIT
+trap 'on_signal TERM 15' TERM
+trap 'on_signal INT 2' INT
+trap 'on_signal HUP 1' HUP
+
+# only write log files for small jobs (i.e. <= 32000 ranks)
+totranks=$(wc -l < "$PBS_NODEFILE")
+if [ "$totranks" -le 32000 ]; then
+   export enable_logs=1
+else
+   export enable_logs=0
+fi
+
+# logging is best-effort: if it cannot be set up, run without the report
 if [ $enable_logs -eq 1 ]; then
-   echo "-- -- -- --"     >> $tmp_logdir/logfile
-   echo "MPI exec line:"  >> $tmp_logdir/logfile
-   echo "  $mpicmd"       >> $tmp_logdir/logfile
-   echo "-- -- -- --"     >> $tmp_logdir/logfile
-   echo "Binding Report:" >> $tmp_logdir/logfile
+   # check if TMPDIR is set, if not set it to the the users scratch space
+   # and make sure it is created
+   if [ -z "$TMPDIR" ]; then
+      export TMPDIR=/glade/derecho/scratch/$USER/tmp
+   fi
+   # Create unique temporary logfiles, and export this variable
+   # so that it is accessible to the subprocesses cpu_bind and gpu_bind
+   if mkdir -p "$TMPDIR" 2>/dev/null &&
+      tmp_logdir=$(mktemp --tmpdir -d mpibind.tmpdir.XXXXXXXXXX 2>/dev/null) &&
+      echo "Chunk info" > "$tmp_logdir/logfile"; then
+      export tmp_logdir
+   else
+      warn "cannot create a temporary directory in TMPDIR ($TMPDIR); running without the binding report"
+      cleanup
+      unset tmp_logdir
+      export enable_logs=0
+   fi
+fi
+
+if [ $enable_logs -eq 1 ]; then
+   for c in $chunks; do
+      echo "  $c" >> "$tmp_logdir/logfile"
+   done
+   echo "-- -- -- --"     >> "$tmp_logdir/logfile"
+   echo "MPI exec line:"  >> "$tmp_logdir/logfile"
+   echo "  $mpicmd"       >> "$tmp_logdir/logfile"
+   echo "-- -- -- --"     >> "$tmp_logdir/logfile"
+   echo "Binding Report:" >> "$tmp_logdir/logfile"
 fi
 
 # if debugging/profiling on GPUs, set CUDA_DEBUGGER_SOFTWARE_PREEMPTION=1
 if [[ "$launch_helper" == "map" || "$launch_helper" == "ddt" ]]; then
    if [[ "$mpicmd" == *"gpu_bind"* ]]; then
-      echo "Enabling CUDA_DEBUGGER_SOFTWARE_PREEMPTION for GPU debugging/profiling"
+      echo "mpibind: enabling CUDA_DEBUGGER_SOFTWARE_PREEMPTION for GPU debugging/profiling" >&2
       export CUDA_DEBUGGER_SOFTWARE_PREEMPTION=1
    fi
 fi
@@ -350,11 +430,16 @@ fi
 $mpicmd
 mpi_status=$?
 
-# collect the binding report and clean up the temporary logfiles
+# collect the binding report; a report that cannot be written never changes the status
 if [ $enable_logs -eq 1 ]; then
-   cat $tmp_logdir/rankinfo.* | sort -g -k 2 >> $tmp_logdir/logfile
-   mv $tmp_logdir/logfile $logfile
-   rm -rf $tmp_logdir
+   cat "$tmp_logdir"/rankinfo.* 2>/dev/null | sort -g -k 2 >> "$tmp_logdir/logfile"
+   if ! write_report "$PWD" >/dev/null; then
+      if report=$(write_report "$TMPDIR"); then
+         warn "cannot write the binding report in $PWD; it is in $report"
+      else
+         warn "cannot write the binding report in $PWD or $TMPDIR"
+      fi
+   fi
 fi
 
 # return the launch status, not the status of the report/cleanup steps above

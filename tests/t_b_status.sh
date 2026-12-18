@@ -34,8 +34,8 @@ test_b1_report_dir_read_only () {
   assert_status 0 "$STATUS" "a report-write failure changed a successful status"
 }
 
-# B2: a signal during the launch
-xfail test_b2_sigterm_cleans_up "M6: no trap, the temporary directory leaks"
+# B2: a signal during the launch. PBS (walltime, qdel) signals every process in the
+# job, so the test signals mpibind's whole process group, not mpibind alone.
 test_b2_sigterm_cleans_up () {
   seq 2 > "$TW/nodefile"
   cat > "$TW/slow-mpiexec" <<'EOS'
@@ -45,30 +45,27 @@ exec sleep 30
 EOS
   mkdir -p "$TW/bin"; mv "$TW/slow-mpiexec" "$TW/bin/mpiexec"; chmod +x "$TW/bin/mpiexec"
   PATH=$TW/bin:$PATH PBS_NODEFILE=$TW/nodefile PBS_SELECT=$CPU1 PBS_JOBID=1.x \
-    LMOD_FAMILY_MPI=cray-mpich "$ROOT/mpibind" ./app >/dev/null 2>&1 &
+    LMOD_FAMILY_MPI=cray-mpich setsid "$ROOT/mpibind" ./app >/dev/null 2>&1 &
   local pid=$! i
   for i in $(seq 50); do [ "$(tmpdirs_left)" -gt 0 ] && break; sleep 0.1; done
-  sleep 0.3; kill -TERM $pid; wait $pid; local st=$?
+  sleep 0.3; kill -TERM -- -$pid; wait $pid; local st=$?
   kill "$(cat "$TW/mpiexec.pid")" 2>/dev/null
   assert_status 143 "$st"
   assert_eq 0 "$(tmpdirs_left)" "temporary directory left behind"
 }
 
 # B3: early exits leave no temporary directory
-xfail test_b3_help_no_tmpdir "M6: tmpdir created before option parsing, never removed"
 test_b3_help_no_tmpdir () {
   mpibind_run "$CPU1" cray-mpich 2 --help
   assert_status 0 "$STATUS"
   assert_contains "$OUT" "Supported options"
   assert_eq 0 "$(tmpdirs_left)" "temporary directory left behind"
 }
-xfail test_b3_bad_option_no_tmpdir "M6: tmpdir created before option parsing, never removed"
 test_b3_bad_option_no_tmpdir () {
   mpibind_run "$CPU1" cray-mpich 2 --bogus -- ./app
   assert_ne 0 "$STATUS"
   assert_eq 0 "$(tmpdirs_left)" "temporary directory left behind"
 }
-xfail test_b3_bad_mpi_no_tmpdir "M2/M6: unsupported MPI still launches and leaks the tmpdir"
 test_b3_bad_mpi_no_tmpdir () {
   mpibind_run "$CPU1" mvapich 2 ./app
   assert_ne 0 "$STATUS"
