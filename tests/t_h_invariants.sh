@@ -65,7 +65,8 @@ check_gpu () {
   done <<<"$out"
 }
 
-test_h_invariants () {
+# CPU and GPU halves, so that they can be run at the same time
+test_h_cpu_invariants () {
   local v=() fx n t nc
   for fx in derecho-cpu derecho-gpu casper-v100-4 casper-a100 casper-htc casper-mi300a; do
     use_fixture $fx; nc=$(allowed_of | wc -l)
@@ -76,17 +77,28 @@ test_h_invariants () {
       fi
     done; done
   done
+  compare_baseline cpu_bind "${v[@]}"
+}
+test_h_gpu_invariants () {
+  local v=() fx n nc
   for fx in derecho-gpu casper-v100-4 casper-v100-8 casper-a100 casper-v100-4-shared interleaved casper-mi300a; do
     use_fixture $fx; nc=$(allowed_of | wc -l)
     for n in 1 3 4 5 8 16; do
       [ "$n" -le "$nc" ] && mapfile -t -O ${#v[@]} v < <(check_gpu $fx $n)
     done
   done
-  local found; found=$(printf '%s\n' "${v[@]}" | sed '/^$/d' | sort)
-  if [ -n "$MPIBIND_UPDATE_BASELINE" ]; then printf '%s\n' "$found" > "$BASELINE"; return; fi
+  compare_baseline gpu_bind "${v[@]}"
+}
+# compare_baseline SCRIPT VIOLATION...: compare with SCRIPT's lines of the baseline (or replace them)
+compare_baseline () {
+  local script=$1 found others; shift
+  found=$(printf '%s\n' "$@" | sed '/^$/d' | sort)
+  if [ -n "$MPIBIND_UPDATE_BASELINE" ]; then
+    others=$(grep -v "^$script " "$BASELINE"); printf '%s\n' "$others" "$found" | sed '/^$/d' > "$BASELINE"; return
+  fi
   local new gone
-  new=$(comm -23 <(echo "$found") <(sed '/^#/d;/^$/d' "$BASELINE" | sort))
-  gone=$(comm -13 <(echo "$found") <(sed '/^#/d;/^$/d' "$BASELINE" | sort))
+  new=$(comm -23 <(echo "$found") <(grep "^$script " "$BASELINE" | sort))
+  gone=$(comm -13 <(echo "$found") <(grep "^$script " "$BASELINE" | sort))
   [ -z "$new" ] || fail "new invariant violations:"$'\n'"$new"
   [ -z "$gone" ] || fail "fixed, delete from $(basename "$BASELINE"):"$'\n'"$gone"
 }

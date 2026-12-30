@@ -37,6 +37,7 @@ else
   result gpu-16-ranks-mps 0 "could not start the MPS daemon"
 fi
 
+smi_case gpu-smi-calls $N:mpiprocs=16:ngpus=4 2
 status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
 time_case gpu-4-per-node  $N:mpiprocs=4:ngpus=4  mpiexec -n 8 -ppn 4 --cpu-bind none
 time_case gpu-64-per-node $N:mpiprocs=64:ngpus=4 mpiexec -n 128 -ppn 64 --cpu-bind none

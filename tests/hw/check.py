@@ -61,6 +61,9 @@ def main(argv):
         if w not in err_text:
             errs.append(f"stderr lacks: {w}")
 
+    if "but nvidia-smi lists" in err_text:
+        errs.append("gpu_bind's GPU list from /proc differs from nvidia-smi's (see stderr)")
+
     per_host = defaultdict(list)
     gpu_load = defaultdict(Counter)
     for r, kv in sorted(ranks.items()):

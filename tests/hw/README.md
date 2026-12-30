@@ -31,6 +31,7 @@ Each job:
   rank sees exactly the GPU the report names, cores are on the GPU's NUMA
   node, ranks are spread evenly over GPUs, and the expected warnings and
   variables are present;
+- on NVIDIA nodes, checks that only the first rank of each node runs nvidia-smi;
 - checks exit statuses (the application's 3, usage errors 2) and that no
   temporary directories are left behind;
 - prints launch times for plain mpiexec, this mpibind and the deployed one
