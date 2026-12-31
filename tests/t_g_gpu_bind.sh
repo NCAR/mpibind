@@ -158,6 +158,18 @@ test_g18_no_visible_gpus_is_an_error () {
   assert_status 1 "$st"
   assert_contains "$out" "nvidia-smi lists no GPUs for this job"
 }
+# start_mps DIR: a stand-in MPS control daemon listening on DIR/control until the test
+# ends (or stop_mps). DIR must be short: a socket path has at most 107 characters.
+start_mps () {
+  mkdir -p "$1"
+  /usr/bin/python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1)
+open(sys.argv[2], "w").close(); time.sleep(60)' "$1/control" "$TW/mps-ready" &
+  MPS_PID=$!; trap 'kill $MPS_PID 2>/dev/null' EXIT
+  local i; for ((i = 0; i < 100; i++)); do [ -e "$TW/mps-ready" ] && return 0; sleep 0.1; done
+  fail "the stand-in MPS daemon did not start"
+}
+stop_mps () { kill "$MPS_PID"; wait "$MPS_PID" 2>/dev/null; }
 test_g19_sharing_message_follows_compute_mode_and_mps () {
   use_fixture derecho-gpu
   local err
@@ -168,11 +180,10 @@ test_g19_sharing_message_follows_compute_mode_and_mps () {
   assert_contains "$err" "GPUs 0, 1, 2, 3 are in Exclusive_Process mode and the MPS daemon is not running" "exclusive"
   # the MPS control daemon listens on a Unix socket "control" (seen on Derecho,
   # CUDA 12); old releases used a FIFO
-  mkdir -p "$TW/mps" "$TW/mps-fifo"; mkfifo "$TW/mps-fifo/control"
-  (cd "$TW/mps" && /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("control")') \
-    || fail "cannot create a Unix socket"
-  for d in mps mps-fifo; do
-    err=$(CUDA_MPS_PIPE_DIRECTORY=$TW/$d FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
+  start_mps "$(dirname "$TW")/mps19"
+  mkdir -p "$TW/mps-fifo"; mkfifo "$TW/mps-fifo/control"
+  for d in "$(dirname "$TW")/mps19" "$TW/mps-fifo"; do
+    err=$(CUDA_MPS_PIPE_DIRECTORY=$d FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)
     assert_contains "$err" "the MPS daemon is running, so they share each GPU through MPS" "MPS ($d)"
   done
   assert_eq "" "$(FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 4 2>&1 >/dev/null)" "one rank per GPU"
@@ -242,4 +253,15 @@ test_g27_proc_and_nvidia_smi_disagree () {
   use_fixture derecho-gpu; export FAKE_GPUS="1 2"
   assert_contains "$(bind_one gpu_bind cray-mpich 0 2 2>&1 >/dev/null)" "but nvidia-smi lists"
   assert_eq "" "$(bind_one gpu_bind cray-mpich 1 2 2>&1 >/dev/null)" "only the first rank warns"
+}
+test_g28_leftover_mps_socket_is_not_a_daemon () {
+  # the socket file stays behind when the daemon quits (seen on Derecho)
+  use_fixture derecho-gpu; export CUDA_MPS_PIPE_DIRECTORY; CUDA_MPS_PIPE_DIRECTORY=$(dirname "$TW")/mps28
+  start_mps "$CUDA_MPS_PIPE_DIRECTORY"
+  assert_contains "$(bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)" "the MPS daemon is running" "daemon up"
+  stop_mps
+  [ -S "$CUDA_MPS_PIPE_DIRECTORY/control" ] || fail "the socket file should still be there"
+  assert_contains "$(bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)" "without the MPS daemon they time-slice each GPU" "Default mode"
+  assert_contains "$(FAKE_COMPUTE_MODE=Exclusive_Process bind_one gpu_bind cray-mpich 0 8 2>&1 >/dev/null)" \
+    "in Exclusive_Process mode and the MPS daemon is not running" "Exclusive_Process mode"
 }

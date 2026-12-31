@@ -252,6 +252,20 @@ for ((g = 0; g < ngpus; g++)); do
 done
 local_gpu=${gpus[rank_gpu[lrank]]}
 
+# Is an MPS control daemon listening? Its socket file stays behind when it quits, so
+# look for a listening socket (flags 00010000) in the kernel's list, which cannot
+# hang as asking the daemon could. grep first: bash reads that file in small
+# pieces, which took 27 s on a login node. Old releases used a FIFO.
+mps_running () {
+  local control=${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control line
+  [ -p "$control" ] && return 0
+  [ -S "$control" ] || return 1
+  while read -r line; do
+    [[ "$line" == *" 00010000 "*" $control" ]] && return 0
+  done < <(grep -F -- " $control" /proc/net/unix)
+  return 1
+}
+
 # Several ranks on one GPU: say how they will share it
 if [ "$lrank" -eq 0 ] && [ "$lsize" -gt "$ngpus" ]; then
   per=$base; [ "$rem" -gt 0 ] && per="$base-$((base + 1))"
@@ -260,10 +274,9 @@ if [ "$lrank" -eq 0 ] && [ "$lsize" -gt "$ngpus" ]; then
   for ((g = 0; g < ngpus && g < lsize; g++)); do
     [ "${gpu_mode[g]}" = "Exclusive_Process" ] && excl+="${excl:+, }${gpus[g]}"
   done
-  mps_control=${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control   # a socket (a FIFO in old releases)
   if [ "$vendor" = amd ]; then
     warn "$share; AMD GPUs time-slice between processes"
-  elif [ -S "$mps_control" ] || [ -p "$mps_control" ]; then
+  elif mps_running; then
     warn "$share; the MPS daemon is running, so they share each GPU through MPS"
   elif [ -n "$excl" ]; then
     if [[ "$excl" == *,* ]]; then excl="GPUs $excl are"; else excl="GPU $excl is"; fi
