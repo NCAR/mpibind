@@ -69,6 +69,21 @@ status_case () {
   else result "$name" 0 "exit $st, expected $want; stderr: $(head -c 400 "$name.err")"; fi
 }
 
+# smi_case NAME SELECT NODES: gpu_bind must call nvidia-smi once per node. More calls
+# mean it could not list the GPUs from /proc, which still works but starts slowly.
+smi_case () {
+  local name=$1 sel=$2 nodes=$3 st calls
+  mkdir -p shim; : > smi.log
+  printf '#!/bin/bash\necho "$(hostname) $*" >> %q\nexec %q "$@"\n' "$RUN/smi.log" "$(command -v nvidia-smi)" > shim/nvidia-smi
+  chmod +x shim/nvidia-smi
+  PATH=$RUN/shim:$PATH PBS_SELECT=$sel "$MPIBIND" /bin/true > "$name.out" 2> "$name.err"
+  st=$?
+  rm -f mpibind.*.log
+  calls=$(wc -l < smi.log)
+  if [ $st -eq 0 ] && [ "$calls" -eq "$nodes" ]; then result "$name ($calls nvidia-smi calls)" 1
+  else result "$name" 0 "exit $st, $calls nvidia-smi calls, expected $nodes; stderr: $(head -c 400 "$name.err")"; fi
+}
+
 # time_case NAME SELECT RAW_MPIEXEC...: seconds to launch /bin/true with plain
 # mpiexec, this mpibind and the deployed mpibind (best of 3; informational)
 time_case () {

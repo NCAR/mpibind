@@ -32,7 +32,7 @@ use_fixture () {      # name: a directory under tests/fixtures
   export MPIBIND_TEST_GPU_DIR=$TW/nogpus MPIBIND_TEST_KFD_DIR=$TW/nokfd MPIBIND_TEST_PCI_DIR=$FAKE_HW/pci_devices
   # the fake sysfs is built once per fixture and shared by the tests of one run
   use_sysfs "$(dirname "$TW")/sysfs/$1"
-  [ -d "$FAKE_HW/proc_nvidia_gpus" ] && export MPIBIND_TEST_GPU_DIR=$FAKE_HW/proc_nvidia_gpus
+  [ -d "$FAKE_HW/proc_nvidia_gpus" ] && use_nvidia "$(dirname "$TW")/nvidia/$1"
   [ -d "$FAKE_HW/kfd/nodes" ] && export MPIBIND_TEST_KFD_DIR=$FAKE_HW/kfd/nodes
   return 0
 }
@@ -46,6 +46,46 @@ use_sysfs () {
       || fail "cannot build a fake sysfs from $FAKE_HW/lscpu_p.out"
   fi
   export MPIBIND_TEST_SYS_DIR=$1
+}
+
+# use_nvidia DIR: point gpu_bind at fake NVIDIA driver files in DIR, building them first
+# if DIR does not exist yet: gpus/<PCI address>/information for every GPU of the node
+# (/proc/driver/nvidia) and dev/nvidia<minor>. GPUs that nvidia-smi did not list in the
+# capture belong to other jobs: their device file is not accessible, as under the
+# device cgroup. Minors run against the PCI order, because drivers do not promise one.
+use_nvidia () {
+  if [ ! -d "$1" ]; then
+    local d=$1.$$ bus uuid minor
+    mkdir -p "$d/dev"
+    minor=$(ls "$FAKE_HW/proc_nvidia_gpus" | wc -l)
+    for bus in $(ls "$FAKE_HW/proc_nvidia_gpus"); do
+      minor=$((minor - 1)); mkdir -p "$d/gpus/$bus"; : > "$d/dev/nvidia$minor"
+      uuid=$(tr 'A-F' 'a-f' < "$FAKE_HW/query_gpu.csv" | sed -n "s/^[0-9]*, \(GPU-.*\), 0000$bus\$/\1/p")
+      [ -n "$uuid" ] || { uuid=GPU-ffffffff-0000-0000-0000-00000000000$minor; chmod 000 "$d/dev/nvidia$minor"; }
+      printf 'Model: \t\t Fake GPU\nIRQ:   \t\t 897\nGPU UUID: \t %s\nBus Type: \t PCIe\nBus Location: \t %s\nDevice Minor: \t %s\nGPU Excluded:\t No\n' \
+        "$uuid" "$bus" "$minor" > "$d/gpus/$bus/information"
+    done
+    # every GPU in the capture must have come out accessible
+    [ "$(find "$d/dev" -type f -perm -u=r | wc -l)" -eq "$(wc -l < "$FAKE_HW/query_gpu.csv")" ] && mv "$d" "$1" \
+      || fail "cannot build fake NVIDIA driver files from $FAKE_HW"
+  fi
+  export MPIBIND_TEST_GPU_DIR=$1/gpus MPIBIND_TEST_DEV_DIR=$1/dev
+}
+# own_nvidia: give this test its own copy of the fake driver files, to change them
+own_nvidia () {
+  cp -r "$(dirname "$MPIBIND_TEST_GPU_DIR")" "$TW/nvidia"
+  export MPIBIND_TEST_GPU_DIR=$TW/nvidia/gpus MPIBIND_TEST_DEV_DIR=$TW/nvidia/dev
+}
+# share_gpus "1 2": a shared allocation with only these GPUs (whole-node indices) of a
+# whole-node fixture: nvidia-smi lists them alone and the other device files are denied
+share_gpus () {
+  export FAKE_GPUS=$1
+  own_nvidia; chmod 000 "$MPIBIND_TEST_DEV_DIR"/nvidia*
+  local g bus all=("$MPIBIND_TEST_GPU_DIR"/*)
+  for g in $1; do
+    bus=${all[g]}; [ -n "$bus" ] || continue
+    chmod 600 "$MPIBIND_TEST_DEV_DIR/nvidia$(sed -n 's/^Device Minor:[[:space:]]*//p' "$bus/information")"
+  done
 }
 
 # ---- running cpu_bind / gpu_bind directly, one rank at a time ----------------------

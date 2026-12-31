@@ -51,7 +51,10 @@ that stops occurring fails the run too; regenerate with
 
   Synthetic ones come from `fixtures/make-synthetic.py`. In a shared allocation the
   device cgroup hides the other GPUs: `nvidia-smi` numbers the allocated ones from 0,
-  while `/proc/driver/nvidia/gpus` still lists them all. `FAKE_GPUS` models that.
+  while `/proc/driver/nvidia/gpus` still lists them all and `/dev/nvidia<minor>` of the
+  others is not accessible. `share_gpus` in `lib.sh` models that on a whole-node fixture.
+  The driver's `/proc` and `/dev` files are built from `query_gpu.csv` and
+  `proc_nvidia_gpus/` once per fixture per run (`use_nvidia`).
   AMD fixtures carry the KFD topology (`kfd/nodes/<n>/{gpu_id,properties}`) and
   every GPU fixture a sysfs PCI tree (`pci_devices/<bus>/numa_node`). The CPU
   topology the scripts read from `/sys/devices/system` is built from each fixture's
@@ -59,9 +62,10 @@ that stops occurring fails the run too; regenerate with
   (`use_sysfs` in `lib.sh`); test F15 checks the sysfs reader against the real
   `lscpu` on the machine running the tests. Casper's
   `amdgpu` queue requires `ngpus=4`, so AMD nodes are never shared by GPU.
-- Test seams in the scripts: `gpu_bind` reads `MPIBIND_TEST_GPU_DIR` in place of
-  `/proc/driver/nvidia/gpus`, and both binders read `MPIBIND_TEST_SYS_DIR` in place
-  of `/sys/devices/system`, when they are set.
+- Test seams in the scripts, used when they are set: `gpu_bind` reads
+  `MPIBIND_TEST_GPU_DIR` in place of `/proc/driver/nvidia/gpus` and
+  `MPIBIND_TEST_DEV_DIR` in place of `/dev`, and both binders read
+  `MPIBIND_TEST_SYS_DIR` in place of `/sys/devices/system`.
 
 ## Files
 

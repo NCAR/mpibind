@@ -66,8 +66,9 @@ have set them.
   and a note says that only part of the node is in use.
 
 **GPU jobs.**
-- The GPU vendor is detected on each node: NVIDIA through nvidia-smi, AMD
-  (Casper MI300A) through the kernel's KFD topology in sysfs.
+- The GPU vendor is detected on each node: NVIDIA through the driver's files in
+  `/proc` (the first rank on each node also runs nvidia-smi, for the compute
+  mode), AMD (Casper MI300A) through the kernel's KFD topology in sysfs.
 - Ranks are spread evenly over the node's GPUs, with consecutive ranks on the
   same GPU (6 ranks on 4 GPUs: 0 0 1 1 2 3).
 - Each rank is bound to cores on its GPU's NUMA node. If that is not possible

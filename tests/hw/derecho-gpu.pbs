@@ -33,10 +33,14 @@ if nvidia-cuda-mps-control -d; then
   run_case gpu-16-ranks-mps 1:ncpus=64:mpiprocs=16:ngpus=4 ./xthi --warn "share each GPU through MPS"
   echo "   MPS servers used: $(echo get_server_list | nvidia-cuda-mps-control | tr '\n' ' ')"
   echo quit | nvidia-cuda-mps-control
+  sleep 2
+  echo "   after quit: $(ls -l "${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}/control" 2>&1)"
+  run_case gpu-16-ranks-mps-quit 1:ncpus=64:mpiprocs=16:ngpus=4 ./xthi --warn "without the MPS daemon they time-slice"
 else
   result gpu-16-ranks-mps 0 "could not start the MPS daemon"
 fi
 
+smi_case gpu-smi-calls $N:mpiprocs=16:ngpus=4 2
 status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
 time_case gpu-4-per-node  $N:mpiprocs=4:ngpus=4  mpiexec -n 8 -ppn 4 --cpu-bind none
 time_case gpu-64-per-node $N:mpiprocs=64:ngpus=4 mpiexec -n 128 -ppn 64 --cpu-bind none

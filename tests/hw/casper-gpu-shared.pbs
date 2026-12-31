@@ -21,6 +21,7 @@ S=1:ncpus=4:ngpus=2:gpu_type=v100_4way
 run_case gpushared-readme "$PBS_SELECT" ./xthi --env CUDA_DEVICE_ORDER=PCI_BUS_ID --env UCX_TLS=dc_x,self,sm,cuda
 run_case gpushared-4-ranks $S:mpiprocs=4 ./xthi --warn "4 ranks share 2 GPUs"
 run_case gpushared-2x2-threads $S:mpiprocs=2:ompthreads=2 ./xthi
+smi_case gpushared-smi-calls $S:mpiprocs=4 1
 status_case status-app-exit-3 3 "$PBS_SELECT" ./xthi 3
 time_case gpushared-2-ranks "$PBS_SELECT" mpiexec -np 2 --map-by ppr:2:node --bind-to none --oversubscribe
 
